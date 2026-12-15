@@ -22,6 +22,7 @@ nav:
   - Design:
       - Testing: design/testing-design.md
       - Document traceability: design/document-traceability-design.md
+      - Multi-mode deployment: design/multimode-deployment-design.md
   - UI test steps: ui-test-steps.md
 
 markdown_extensions:

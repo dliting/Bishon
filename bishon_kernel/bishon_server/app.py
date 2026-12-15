@@ -1,5 +1,4 @@
 """Bishon V2 — FastAPI main entry point (replaces Sanic)."""
-import asyncio
 import logging
 import os
 import sys
@@ -21,6 +20,7 @@ from fastapi.responses import JSONResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from bishon_kernel.bishon_server.handler import _UserIdError, router  # noqa: E402
+from bishon_kernel.bishon_server.health import router as health_router  # noqa: E402
 from bishon_kernel.core.local_doc_qa import LocalDocQA  # noqa: E402
 from bishon_kernel.monitoring import (  # noqa: E402
     HealthChecker,
@@ -33,7 +33,7 @@ def _read_app_version() -> str:
     VERSION file and /api/health endpoint."""
     version_path = os.path.join(root_dir, "VERSION")
     try:
-        with open(version_path, "r", encoding="utf-8") as f:
+        with open(version_path, encoding="utf-8") as f:
             return f.read().strip() or "0.0.0-unknown"
     except OSError:
         return "0.0.0-unknown"
@@ -97,6 +97,9 @@ app.add_middleware(
 
 # API router
 app.include_router(router)
+
+# 编排系统探针（/healthz、/readyz）：不挂在 /api 前缀下（设计文档 C3/C4）
+app.include_router(health_router)
 
 
 # Unified handler for user_id validation errors

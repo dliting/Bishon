@@ -79,8 +79,16 @@ async def _parse_user_request(request: Request) -> tuple[str, dict]:
 @router.get("/health")
 async def health_check(request: Request):
     """Enhanced health check — returns service statuses and queue depth."""
-    store = _get_monitor_store(request)
     from bishon_kernel.bishon_server.app import APP_VERSION
+
+    store = getattr(request.app.state, "monitor_store", None)
+    if store is None:
+        # 进程起来了但监控还没初始化（lifespan 未完成）：不能报 ok，
+        # 否则前端与部署脚本会把"启动中"当成"正常"
+        return JSONResponse(
+            {"status": "initializing", "version": APP_VERSION, "services": {}},
+            status_code=503,
+        )
     return store.to_api_dict(version=APP_VERSION)
 
 

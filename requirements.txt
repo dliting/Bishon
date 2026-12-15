@@ -24,7 +24,8 @@ tiktoken>=0.4.0
 langchain>=1.0
 langchain-community>=0.4
 langchain-text-splitters>=1.1
-unstructured>=0.11
+# unstructured 已移除：解析链路只用 PyMuPDF / PaddleOCR / docx2txt / python-docx，
+# 全仓无 import unstructured，装上只会带来 spacy 语言栈（约 100MB）
 python-magic-bin>=0.4; sys_platform == 'win32'
 python-magic>=0.4; sys_platform != 'win32'
 PyMuPDF>=1.23

@@ -1,0 +1,28 @@
+# Bishon V2 — GPU 覆盖层（在 requirements.txt 之后叠加安装）
+#
+# 用法：不要手工逐个 pip，用脚本（它负责卸载顺序与 CUDA 残留清理）
+#     bash scripts/common/install-requirements.sh --gpu
+#
+# 为什么需要这一层：
+#   1. requirements.txt 默认装 CPU 版 paddlepaddle / faiss-cpu，GPU 形态必须替换；
+#   2. PyPI 上的 torch 会解析到最新 CUDA 13 wheel，而 Windows 驱动 <=561.x 的 WSL
+#      只支持 CUDA 12.6，必须锁定 cu126 索引；
+#   3. opencv-python 与 opencv-contrib-python 共用 cv2/ 目录，只能保留一个。
+#
+# 版本为 2.2.0 实测组合：torch 2.12.0+cu126 / paddle 3.3.1 / faiss 1.13.2 / cv2 4.10.0
+# 升级任何一项前先确认驱动支持：nvidia-smi 的 CUDA Version >= 目标 CUDA 次版本
+
+--extra-index-url https://download.pytorch.org/whl/cu126
+--extra-index-url https://www.paddlepaddle.org.cn/packages/stable/cu126/
+
+# 推理：Rerank 模型（Qwen3-Reranker）与 embedding 的进程内加载
+torch==2.12.0+cu126
+
+# 向量检索：替代 requirements.txt 里的 faiss-cpu
+faiss-gpu-cu12==1.13.2
+
+# OCR：替代 requirements.txt 里的 paddlepaddle（CPU 版 paddle>=3.3 有 oneDNN/PIR 推理 bug）
+paddlepaddle-gpu==3.3.1
+
+# 图像处理：paddlex 指定的 contrib 版本，替代 opencv-python
+opencv-contrib-python==4.10.0.84

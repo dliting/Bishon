@@ -90,8 +90,26 @@ ImportError: libcudnn.so.9: cannot open shared object file
 | 依赖与代码分两层 | 依赖层几乎不变，代码层频繁变；现在 `upgrade.sh` 靠覆盖 hostPath，镜像 tag 与代码无关 |
 | `pip install --no-cache-dir` | 构建期缓存不进层 |
 | 构建末尾删 `**/tests`、`**/include`、`**/__pycache__`、`*.pyc` | 实测省 110 MB，零运行时影响 |
-| 提供 `requirements-gpu.txt` 覆盖层 | 现有 `requirements.txt` 声明的是 CPU 版 `paddlepaddle` / `faiss-cpu`，与运行时实际使用的 GPU 版不一致，靠注释让人手工换包，不可复现 |
+| `requirements-gpu.txt` 覆盖层 + 安装脚本（已落地，见 5.1） | 现有 `requirements.txt` 声明的是 CPU 版 `paddlepaddle` / `faiss-cpu`，与运行时实际使用的 GPU 版不一致，靠注释让人手工换包，不可复现 |
 | 不要整份复制 conda 目录 | `conda-meta`、`bin`（33 MB）、`share`（20 MB）在运行时无用 |
+
+### 5.1 已落地的文件
+
+| 文件 | 作用 |
+|---|---|
+| `requirements-gpu.txt` | GPU 覆盖层：锁定 torch 2.12.0+cu126、faiss-gpu-cu12、paddlepaddle-gpu、opencv-contrib-python，并声明 cu126 两个索引源 |
+| `scripts/common/install-requirements.sh` | 一键安装：装 base → 卸掉 CPU/重复变体 → 装 GPU 层 → 清 CUDA13 残留并复原 cu12 三件套 → 导入校验 |
+
+```bash
+bash scripts/common/install-requirements.sh            # CPU 形态
+bash scripts/common/install-requirements.sh --gpu     # GPU 形态
+BISHON_PY=/opt/bishon-home/python-env/bin/python \
+  bash scripts/common/install-requirements.sh --gpu   # 指定已有环境
+```
+
+脚本解决的是两个不可省略的细节：**卸载必须排在安装之前**（3.1 的共享目录互删），以及**换成 cu126 torch 后旧 cu13 wheels 不会自动消失**，需要显式清理并把被连带删除的 cu12 三件套复原。
+
+覆盖层让第 4 节的三项结构性问题在干净构建时自然消失：只有一份 GPU 变体，不再有双装。
 
 ## 6 复现方式
 

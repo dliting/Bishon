@@ -1,0 +1,45 @@
+# 构建上下文 = 仓库根目录（C21 自包含镜像）
+# 原则：只放"构建需要的东西"，运行期数据与产物一律排除
+
+# --- VCS / CI ---
+.git
+.gitignore
+.gitattributes
+.github
+
+# --- 运行期数据（绝不进镜像）---
+BISHON_DB/
+logs/
+tmp_files/
+models/
+python-env/
+node-env/
+.env
+.env.*
+
+# --- 构建产物（前端产物由 frontend 阶段生成，release 产物与镜像无关）---
+dist/
+front_end/dist/
+front_end/node_modules/
+**/node_modules/
+
+# --- 缓存 ---
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.ruff_cache/
+.deps_installed
+
+# --- 文档与测试（运行期不需要）---
+docs/
+tests/
+third_party/
+test-results/
+*.md
+
+# --- 编辑器 / 系统 ---
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

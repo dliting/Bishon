@@ -1,0 +1,14 @@
+# Bishon V2 — CPU 变体（无显卡 / 只跑通链路）
+#
+# 由 scripts/common/install-requirements.sh 在 requirements.txt 之后安装。
+# GPU 部署不要用本文件，改用 requirements-gpu.txt，两者互斥。
+
+# 向量检索（CPU 版，索引规模大时明显慢）
+faiss-cpu>=1.7.4
+
+# OCR 推理引擎（CPU 版；paddle>=3.3 在 CPU 上有 oneDNN/PIR 推理 bug，
+# 应用内已用 enable_mkldnn=False 兜底）
+paddlepaddle>=3.0
+
+# 推理 / Rerank 引擎
+torch>=2.0

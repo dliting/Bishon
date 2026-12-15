@@ -10,8 +10,9 @@ that keep the codebase healthy and approachable for new contributors.
 conda create -n bishon python=3.11 -y
 conda activate bishon
 
-# 2. Install Python dependencies.
-pip install -r requirements.txt -r requirements-dev.txt
+# 2. Install Python dependencies (core + CPU engine variant), then dev tools.
+bash scripts/common/install-requirements.sh --cpu
+pip install -r requirements-dev.txt
 
 # 3. Configure the runtime (.env is gitignored; copy from .env.example).
 cp .env.example .env

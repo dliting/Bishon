@@ -25,7 +25,7 @@ for extension points.
 ```bash
 conda create -n bishon python=3.11 -y
 conda activate bishon
-pip install -r requirements.txt
+bash scripts/common/install-requirements.sh --cpu   # --gpu with an NVIDIA GPU
 ```
 
 ## Configure

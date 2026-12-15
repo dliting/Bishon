@@ -1,0 +1,44 @@
+# Bishon V2 — GPU 变体的运行时依赖（正常解析，从主镜像安装）
+#
+# 这些是 requirements-gpu.txt 里三个框架 wheel 被 --no-deps 跳过的那部分依赖，
+# 拆出来单独装，好处是：走主镜像（国内快）、版本集中在一处可审。
+#
+# 版本来源：
+#   cudnn / nccl / cusparselt / nvshmem —— 取 torch 2.12.0+cu126 的 pin（与 paddle 的 pin 冲突，
+#                                          实测取 torch 侧可用）
+#   其余 nvidia-* —— 取 paddlepaddle-gpu 3.3.1 的 pin（torch 不声明这些）
+#
+# 升级框架后重新核对：
+#   python -c "from importlib.metadata import metadata as m; print(m('torch').get_all('Requires-Dist'))"
+#   python -c "from importlib.metadata import metadata as m; print(m('paddlepaddle-gpu').get_all('Requires-Dist'))"
+
+# --- torch 的 CUDA 库 ---
+nvidia-cudnn-cu12==9.10.2.21
+nvidia-nccl-cu12==2.29.3
+nvidia-cusparselt-cu12==0.7.1
+nvidia-nvshmem-cu12==3.4.5
+
+# --- paddle / faiss 需要的其余 CUDA 库 ---
+nvidia-cuda-runtime-cu12==12.6.77
+nvidia-cuda-nvrtc-cu12==12.6.77
+nvidia-cuda-cupti-cu12==12.6.80
+nvidia-cublas-cu12==12.6.4.1
+nvidia-cufft-cu12==11.3.0.4
+nvidia-curand-cu12==10.3.7.77
+nvidia-cusolver-cu12==11.7.1.2
+nvidia-cusparse-cu12==12.5.4.2
+nvidia-nvtx-cu12==12.6.77
+nvidia-nvjitlink-cu12==12.6.85
+nvidia-cufile-cu12==1.11.1.6
+nvidia-cuda-cccl-cu12==12.6.77
+
+# --- 三个框架的普通依赖（core 未覆盖的部分）---
+numpy>=2,<3          # faiss-gpu-cu12 要求；core 只保证 >=1.23
+packaging
+protobuf>=3.20.2     # paddle
+opt_einsum==3.3.0    # paddle 硬 pin
+Pillow               # paddle
+networkx             # paddle
+typing_extensions    # paddle
+safetensors>=0.6.0   # paddle
+httpx                # paddle（core 已有，这里保持显式）

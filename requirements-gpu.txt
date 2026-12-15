@@ -1,28 +1,29 @@
-# Bishon V2 — GPU 覆盖层（在 requirements.txt 之后叠加安装）
+# Bishon V2 — GPU 变体的框架 wheel（由 install-requirements.sh 用 --no-deps 安装）
 #
-# 用法：不要手工逐个 pip，用脚本（它负责卸载顺序与 CUDA 残留清理）
-#     bash scripts/common/install-requirements.sh --gpu
+# 为什么单独成文件、为什么要 --no-deps：
+#   1. 三个框架对 CUDA 运行库的版本是硬 pin，且彼此互斥：
+#        torch 2.12.0+cu126 → nvidia-cudnn-cu12==9.10.2.21 / nccl==2.29.3 / cusparselt==0.7.1
+#        paddle-gpu 3.3.1   → nvidia-cudnn-cu12==9.5.1.17  / nccl==2.25.1 / cusparselt==0.6.3
+#      放在一次解析里必然 ResolutionImpossible。
+#   2. 这些 wheel 体积大（torch 843MB、cudnn 707MB），而 pip 会顺着 metadata 从
+#      pypi.nvidia.com 拉 700MB 级依赖，国内速度常只有 100KB/s 量级；分开装之后，
+#      CUDA 运行库统一从主镜像（requirements-gpu-runtime.txt）拿，能跑满带宽。
 #
-# 为什么需要这一层：
-#   1. requirements.txt 默认装 CPU 版 paddlepaddle / faiss-cpu，GPU 形态必须替换；
-#   2. PyPI 上的 torch 会解析到最新 CUDA 13 wheel，而 Windows 驱动 <=561.x 的 WSL
-#      只支持 CUDA 12.6，必须锁定 cu126 索引；
-#   3. opencv-python 与 opencv-contrib-python 共用 cv2/ 目录，只能保留一个。
+# 结论：torch / paddle / faiss 只装 wheel 本身，依赖由 requirements-gpu-runtime.txt 提供，
+# 其中 cudnn / nccl / cusparselt 取 torch 的版本——实测 paddle 在 9.10.2.21 上可正常
+# 导入并推理（GPU 冒烟测试通过）。
 #
-# 版本为 2.2.0 实测组合：torch 2.12.0+cu126 / paddle 3.3.1 / faiss 1.13.2 / cv2 4.10.0
-# 升级任何一项前先确认驱动支持：nvidia-smi 的 CUDA Version >= 目标 CUDA 次版本
+# 升级任一框架后必须检查：requirements-gpu-runtime.txt 里的 CUDA 库版本是否仍满足新 wheel 的
+#   Requires-Dist，命令见 docs/design/python-env-baseline.md 5.2。
 
 --extra-index-url https://download.pytorch.org/whl/cu126
 --extra-index-url https://www.paddlepaddle.org.cn/packages/stable/cu126/
 
-# 推理：Rerank 模型（Qwen3-Reranker）与 embedding 的进程内加载
+# 推理：Rerank 模型（Qwen3-Reranker）进程内加载
 torch==2.12.0+cu126
 
-# 向量检索：替代 requirements.txt 里的 faiss-cpu
+# 向量检索：GPU 版 FAISS
 faiss-gpu-cu12==1.13.2
 
-# OCR：替代 requirements.txt 里的 paddlepaddle（CPU 版 paddle>=3.3 有 oneDNN/PIR 推理 bug）
+# OCR：GPU 版 paddle（CPU 版在 GPU 机器上也能跑，但慢一个数量级）
 paddlepaddle-gpu==3.3.1
-
-# 图像处理：paddlex 指定的 contrib 版本，替代 opencv-python
-opencv-contrib-python==4.10.0.84

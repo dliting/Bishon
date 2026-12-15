@@ -196,7 +196,11 @@ case "$MODE" in
     bare-metal)
         bash "$SCRIPT_DIR/scripts/common/preflight.sh" --mode bare-metal || true
         if $INSTALL_DEPS; then
-            (cd "$SOURCE_DIR" && pip install -r requirements.txt)
+            # --conda-env 指定了环境就用它的解释器；未指定时退回 PATH（与旧行为一致）
+            if [ -n "$CONDA_ENV" ] && [ -x "$CONDA_ENV/bin/python" ]; then
+                export BISHON_PY="$CONDA_ENV/bin/python"
+            fi
+            bash "$SCRIPT_DIR/scripts/common/install-requirements.sh" --cpu
         fi
         case "$MODELS_SOURCE" in
             online)  bash "$SCRIPT_DIR/scripts/common/download-models.sh" --target "$SOURCE_DIR/models" ;;

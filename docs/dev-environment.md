@@ -67,7 +67,8 @@ source ~/.bashrc
 
 conda create -n bishon python=3.11 -y
 conda activate bishon
-pip install -r /path/to/requirements.txt
+# 依赖分核心 + 形态变体两层，用脚本装（有显卡时 --gpu）
+bash /path/to/scripts/common/install-requirements.sh --cpu
 ```
 
 ### 3. clone 仓库到 ext4

@@ -164,8 +164,8 @@ Bishon/V2/
 conda create -n bishon python=3.11 -y
 conda activate bishon
 
-# 2. Install Python dependencies
-pip install -r requirements.txt
+# 2. Install Python dependencies (CPU; use --gpu with an NVIDIA GPU)
+bash scripts/common/install-requirements.sh --cpu
 
 # 3. Configure
 cp .env.example .env

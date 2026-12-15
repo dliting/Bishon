@@ -59,8 +59,8 @@ export TIKTOKEN_CACHE_DIR="$SOURCE_DIR/models/tiktoken_cache"
 # Install dependencies (first run only).
 if [ ! -f ".deps_installed" ]; then
     echo "[INFO] Installing Python dependencies..."
-    pip install -r requirements.txt && touch .deps_installed || {
-        echo "[ERROR] pip install failed. Run manually: pip install -r requirements.txt"
+    bash "$(dirname "$0")/../common/install-requirements.sh" --cpu && touch .deps_installed || {
+        echo "[ERROR] 依赖安装失败。手动执行: bash scripts/common/install-requirements.sh --cpu"
         exit 1
     }
 fi

@@ -140,8 +140,8 @@ Bishon/V2/
 conda create -n bishon python=3.11 -y
 conda activate bishon
 
-# 2. 安装依赖
-pip install -r requirements.txt
+# 2. 安装依赖（CPU；有 NVIDIA 显卡时用 --gpu）
+bash scripts/common/install-requirements.sh --cpu
 
 # 3. 配置
 cp .env.example .env

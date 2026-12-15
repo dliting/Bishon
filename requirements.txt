@@ -1,22 +1,24 @@
-# Bishon V2 — 主进程不依赖 Docker；离线 Docker 部署见 docs/deployment.md
+# Bishon V2 — 运行时依赖（形态无关的核心部分）
+#
+# 本文件只放"三种部署形态都一样"的依赖。
+# 三处需要按形态选择的依赖单独成文件，由 scripts/common/install-requirements.sh 组合：
+#   requirements-cpu.txt  faiss-cpu / paddlepaddle / torch（CPU）
+#   requirements-gpu.txt  faiss-gpu-cu12 / paddlepaddle-gpu / torch cu126
+# opencv 不在这里声明：paddlex[ocr-core] 固定要求 opencv-contrib-python==4.10.0.84，
+# 再声明 opencv-python 会出现两份 cv2 互相覆盖。
 
 # Web 框架
 fastapi>=0.110
 uvicorn[standard]>=0.29
 python-multipart>=0.0.9
 
-# 向量存储
-# - 默认装 CPU 版（小）。要 GPU 加速：pip uninstall faiss-cpu &&
-#   pip install faiss-gpu-cu12  （需匹配 torch 的 CUDA 次版本，cu12 系均可）
-faiss-cpu>=1.7.4
-
-# HTTP 客户端（用于 Embedding/LLM API 调用）
+# HTTP 客户端（用于 Embedding / LLM API 调用）
 httpx>=0.27
 
 # 环境配置
 python-dotenv>=1.0
 
-# LLM 客户端 (OpenAI 兼容 API)
+# LLM 客户端（OpenAI 兼容 API）
 openai>=1.6
 tiktoken>=0.4.0
 
@@ -24,32 +26,18 @@ tiktoken>=0.4.0
 langchain>=1.0
 langchain-community>=0.4
 langchain-text-splitters>=1.1
-# unstructured 已移除：解析链路只用 PyMuPDF / PaddleOCR / docx2txt / python-docx，
-# 全仓无 import unstructured，装上只会带来 spacy 语言栈（约 100MB）
 python-magic-bin>=0.4; sys_platform == 'win32'
 python-magic>=0.4; sys_platform != 'win32'
 PyMuPDF>=1.23
-opencv-python>=4.8
 beautifulsoup4>=4.12
 docx2txt>=0.8
 
-# OCR（PP-OCRv6 模型，布局 models/paddleocr_models/{det,rec,cls,doc_ori}）
-# - 默认装 CPU 版（小）。要 GPU 加速：pip uninstall paddlepaddle &&
-#   pip install paddlepaddle-gpu==<same-ver> -i https://www.paddlepaddle.org.cn/packages/stable/cu126/
-#   （cu126 匹配 CUDA 12.x；CPU 版 paddle>=3.3 有 oneDNN/PIR 推理 bug，
-#    应用内已用 enable_mkldnn=False 兜底）
-# - paddleocr>=3.7 默认模型为 PP-OCRv6_medium（det +4.6% / rec +5.1% vs v5_server，
-#   50 语言统一）；下载模型用 scripts/common/download-models.sh
-paddlepaddle>=3.0
+# OCR（PP-OCRv6，布局见 models/paddleocr_models/{det,rec,cls,doc_ori}）
+# 推理引擎在 requirements-cpu.txt / requirements-gpu.txt 里选
 paddleocr>=3.7,<3.8
 
 # Rerank 模型（进程内加载，Qwen3-Reranker-0.6B）
 transformers>=4.51
-# torch：默认 PyPI 拉到的是最新 CUDA 13 wheel。WSL + Windows driver ≤ 561.x
-# 只支持 CUDA 12.6。手动指定 cu126 wheel：
-#   pip install --index-url https://download.pytorch.org/whl/cu126 torch==2.12.0
-# 验证：python -c "import torch; print(torch.cuda.is_available())"
-torch>=2.0
 
 # 通用工具
 tqdm>=4.66

@@ -2,26 +2,26 @@
 import logging
 import os
 
-from dotenv import load_dotenv
+from bishon_kernel.configs.paths import (
+    BISHON_DB_PATH,
+    BISHON_HOME,
+    BISHON_LOG_PATH,
+    MODELS_DIR,
+    ROOT_PATH,
+    UPLOAD_ROOT_PATH,
+)
 
-# Resolve project root (V2 root = two levels above bishon_kernel)
-current_script_path = os.path.abspath(__file__)
-root_path = os.path.dirname(os.path.dirname(os.path.dirname(current_script_path)))
+# 路径与配置文件由 configs/paths.py 统一解析（设计文档 C1/C2）：
+# 显式单项变量 > BISHON_HOME > 代码根目录默认值，应用不感知部署形态。
+# 这里只保留旧名字作为别名，避免大面积改动既有导入点。
+root_path = ROOT_PATH
+models_dir = MODELS_DIR
 
-# Explicit .env path so the config is found regardless of CWD.
-# bishon_kernel/__init__.py also loads .env at package import so connector
-# modules capturing env at import time see the values regardless of import
-# order; this call covers direct imports of this module. Idempotent.
-load_dotenv(os.path.join(root_path, '.env'))
-
-UPLOAD_ROOT_PATH = os.path.join(root_path, "BISHON_DB", "content")
 os.makedirs(UPLOAD_ROOT_PATH, exist_ok=True)
+logging.info("BISHON_HOME: %s", BISHON_HOME)
+logging.info("BISHON_DB_PATH: %s", BISHON_DB_PATH)
+logging.info("BISHON_LOG_PATH: %s", BISHON_LOG_PATH)
 logging.info("UPLOAD_ROOT_PATH: %s", UPLOAD_ROOT_PATH)
-
-# Models directory — shared across Docker and bare-metal modes.
-# In Docker mode: entrypoint.sh sets MODELS_DIR=/opt/bishon-home/models.
-# In bare-metal mode: MODELS_DIR is unset, defaults to root_path/models/.
-models_dir = os.getenv("MODELS_DIR", os.path.join(root_path, "models"))
 logging.info("models_dir: %s", models_dir)
 
 

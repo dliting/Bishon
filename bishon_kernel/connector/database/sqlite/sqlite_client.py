@@ -3,10 +3,10 @@ import os
 import sqlite3
 import uuid
 
-from bishon_kernel.configs.model_config import root_path
+from bishon_kernel.configs.paths import BISHON_DB_PATH
 from bishon_kernel.utils.custom_log import debug_logger
 
-DB_DIR = os.path.join(root_path, 'BISHON_DB')
+DB_DIR = BISHON_DB_PATH
 DB_PATH = os.path.join(DB_DIR, 'metadata.db')
 
 SQLITE_BUSY_TIMEOUT_MS = 2000

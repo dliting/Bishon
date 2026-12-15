@@ -17,8 +17,8 @@ from bishon_kernel.configs.model_config import (
     CHUNK_SIZE,
     FAISS_EMBEDDING_DIM,
     VECTOR_SEARCH_TOP_K,
-    root_path,
 )
+from bishon_kernel.configs.paths import FAISS_DIR
 from bishon_kernel.utils.custom_log import debug_logger
 from bishon_kernel.utils.gpu_utils import can_use_faiss_gpu
 
@@ -33,7 +33,6 @@ class Document:
         self.metadata = metadata or {}
 
 
-FAISS_DIR = os.path.join(root_path, 'BISHON_DB', 'faiss')
 os.makedirs(FAISS_DIR, exist_ok=True)
 
 

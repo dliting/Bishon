@@ -97,7 +97,7 @@ ls dist/
 | **部署** | `deploy.sh` → docker-offline | `deploy.sh` → docker-online | `deploy.sh` → bare-metal |
 | **启动** | `<dir>/scripts/docker/start.sh --host-dir <dir>` | 同左 | `start-bare-metal.sh` |
 | **停止** | `<dir>/scripts/docker/stop.sh --host-dir <dir>` | 同左 | `stop-bare-metal.sh` |
-| **升级** | `<dir>/scripts/docker/upgrade.sh --host-dir <dir> --release <tar>` | 同左 | `git pull && pip install -r requirements.txt` |
+| **升级** | `<dir>/scripts/docker/upgrade.sh --host-dir <dir> --release <tar>` | 同左 | `git pull && bash scripts/common/install-requirements.sh --cpu` |
 | **升级 Node** | `<dir>/scripts/docker/upgrade.sh --host-dir <dir> --node <tar>` | 同左 | n/a |
 | **卸载** | `<dir>/scripts/docker/uninstall.sh --host-dir <dir>` | 同左 | `rm -rf <dir>` |
 | **日志** | `tail -f <dir>/logs/debug_logs/debug.log` | 同左 | `tail -f logs/debug_logs/debug.log` |
@@ -169,7 +169,7 @@ ls dist/
 ### 开发机（构建镜像 + 制作发布包）
 
 - **WSL2 Ubuntu 22.04**（必须 22.04，与镜像 base 一致，否则 env 内 `.so` 文件 glibc 不匹配）。
-- **conda 环境 `bishon`** 已创建并安装全部依赖（`pip install -r requirements.txt`）。
+- **conda 环境 `bishon`** 已创建并安装全部依赖（`bash scripts/common/install-requirements.sh --cpu`）。
 - **Docker Desktop with WSL2 integration** 或 **Docker Engine in WSL**，`docker` 命令在 WSL 内可用。
 - 仓库已 clone，前端已构建并拷贝：
   ```bash

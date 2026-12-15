@@ -398,6 +398,18 @@ initContainers:
 
 改完后 `upgrade.sh` 演化为 `docker build && kubectl set image`，`deploy.sh` 的职责自然迁移到 Kustomize/Helm。
 
+**旧镜像组的删除顺序**（不是先删后建）：
+
+| 待删 | 谁还在用 | 删除前置条件 |
+|---|---|---|
+| `docker/Dockerfile.cuda` | `scripts/docker/build-image.sh`（按 `Dockerfile.$ACC` 选型）、`tests/scripts/test_docker_scripts.bats` 5 条断言 | 新镜像链路能构建并通过冒烟 |
+| `docker/launcher.sh` | `Dockerfile.cuda` 的 `ENTRYPOINT`、bats 2 条断言 | 同上 |
+| `docker/entrypoint.sh` + `docker/entrypoint_lib/` | `launcher.sh` 的 exec 目标、bats 3 条断言、`frontend_rebuild.sh` 的单元测试 | 同上；`entrypoint.app.sh` 已覆盖其职责 |
+| `scripts/docker/{make-release,install,upgrade}.sh` 的 pyenv-tar 分支 | `deploy.sh` docker 模式 | 镜像自带 python-env 后，hostPath 注入不再需要 |
+
+先删镜像会让 `build-image.sh` 找不到 Dockerfile、bats 直接红，所以删除动作与「发布链切到新镜像」是同一次改动，
+列在阶段 7，不在本轮范围内。
+
 **影响面**：`deploy.sh`、`scripts/docker/upgrade.sh`、`scripts/docker/make-release.sh`、`docker/entrypoint.sh`。这是唯一需要维护者拍板才能推进的一项。
 
 ### 3.4 汇总
@@ -406,7 +418,7 @@ initContainers:
 |---|---|---|---|---|---|---|
 | C1 | 路径契约 | `configs/paths.py`（新）+ 4 处调用 | 不变 | 简化 | 新增能力 | ~40 行 |
 | C2 | 配置双源 | `model_config.py` | 不变 | 不变 | 新增能力 | ~15 行 |
-| C3 | 探针端点 | `probes.py`（新）+ `app.py` | 不变 | 可用 | 必需 | ~110 行 |
+| C3 | 探针端点 | `bishon_server/health.py`（新）+ `app.py` | 不变 | 可用 | 必需 | ~110 行 |
 | C4 | drain 端点 | `probes.py` | 不变 | 可用 | 必需 | ~15 行 |
 | C5 | 生命周期 | `app.py` lifespan | 变优雅 | 变优雅 | 必需 | ~20 行 |
 | C6 | 日志 sink | `custom_log.py` | 不变 | 变完整 | 必需 | ~20 行 |
@@ -513,7 +525,7 @@ kubelet                  kube-proxy                container
 | 1 | C1 路径契约 + C2 配置双源 | `configs/paths.py`(新)、`model_config.py`、`sqlite_client.py`、`faiss_client.py`、`custom_log.py` | ~55 行 |
 | 2 | C12 bootstrap + C13 launcher + C14 entrypoint | `bootstrap.py`(新)、`docker/launcher.sh`、`docker/entrypoint.sh`、`scripts/bare-metal/start.sh` | ~160 行 |
 | 3 | C6 日志 sink | `custom_log.py` | ~20 行 |
-| 4 | C3/C4/C5 探针 + drain + 生命周期 + C8/C9 | `probes.py`(新)、`app.py`、`health_checker.py`、`status_store.py` | ~160 行 |
+| 4 | C3/C4/C5 探针 + drain + 生命周期 + C8/C9 | `health.py`(新)、`app.py`、`health_checker.py`、`status_store.py` | ~160 行 |
 | 5 | C7 + C15/C16/C17 + C18 | `app.py`、`scripts/docker/start.sh`、`scripts/common/healthcheck.sh`(新)、`scripts/ci/smoke.sh`(新) | ~120 行 |
 | 6 | C19/C20 清单 + 在 K3s 上跑通 | `deploy/k8s/**` | 新目录 |
 | 7 | C21 代码进镜像（可选） | `deploy.sh`、`upgrade.sh`、`make-release.sh`、`entrypoint.sh` | 中等 |
@@ -532,7 +544,27 @@ kubelet                  kube-proxy                container
 | 6 | 六个故障实验（自愈、摘流量、CrashLoop、ImagePullBackOff、滚动卡住、PVC 缺失）表现符合预期 |
 | 7 | 重建镜像后 `kubectl set image` 能真正换版本 |
 
-### 7.3 迁移说明
+### 7.3 落地进度
+
+| 项 | 状态 | 落点 |
+|---|---|---|
+| C1 路径契约 | 已落地 | `configs/paths.py`；`model_config.py` / `sqlite_client.py` / `faiss_client.py` 已改为从契约取值 |
+| C2 配置双源 | 已落地 | `paths.ENV_FILE`；`load_dotenv(override=False)`，环境变量优先于 `.env` |
+| C6 日志 sink | 已落地 | `custom_log.py` 支持 `BISHON_LOG_SINKS=file\,stdout`；qa 审计日志恒落盘 |
+| C3 探针端点 | 已落地 | `bishon_server/health.py`：`/healthz`（不碰依赖）、`/readyz`（只读缓存，`unknown` 算未就绪） |
+| C9 overall 三态 | 部分落地 | `/api/health` 在监控未初始化时返回 `503 initializing`（原来会抛 `AttributeError`，且呈现为 200 ok）；`status_store` 的 `unknown` 归类仍未改 |
+| C4 drain 端点 | 未做 | 与 C5 生命周期一起做才有意义 |
+| C5 生命周期 | 未做 | 仍是 `lifespan` + `executor.shutdown(wait=True)` |
+| C21 代码进镜像 | 部分落地 | `docker/Dockerfile.app`、`docker/entrypoint.app.sh`、`.dockerignore`（草案，未构建验证） |
+| C19/C20 K8s 清单 | 未做 | 按维护者要求留作本机练习，不在本次改造内实施 |
+
+验收基线（已实测）：全新 venv 从 `requirements*.txt` 装 GPU 形态 → `302 unit passed`；
+开发环境 `354 passed, 4 skipped`（跳过项均为需要真实 LLM/Embedding 服务）。
+干净环境 FastAPI 0.168 与开发环境 0.136 行为一致，证明不依赖 `app.routes` 结构。
+
+`/readyz` 的 critical 集合由 `BISHON_READY_REQUIRE_LLM`（默认 `0`）控制，默认不含 `llm`——对应附录 B 第 2 项。
+
+### 7.4 迁移说明
 
 - 现有 `/opt/bishon-home` 数据**无需迁移**：C1 的默认值等价于当前路径，Docker 形态只需设置 `BISHON_HOME=/opt/bishon-home`；
 - `.env` 现有内容继续有效；仅需按实际后端修正 `OPENAI_API_BASE` / `EMBEDDING_API_BASE`；
@@ -571,6 +603,6 @@ kubelet                  kube-proxy                container
 
 | # | 问题 | 选项 |
 |---|---|---|
-| 1 | C21 代码进镜像 | 现在做 / 先跑通链路再评估 |
-| 2 | `/readyz` 是否把 `llm` 算作 critical | 默认不含（fail-open）/ 加入（fail-closed） |
+| 1 | C21 代码进镜像 | **已定：现在做**（应用层与镜像层，K8s 清单不在范围内） |
+| 2 | `/readyz` 是否把 `llm` 算作 critical | **已定：默认不含**，需要严格门禁时设 `BISHON_READY_REQUIRE_LLM=1` |
 | 3 | 裸金属是否引入 systemd unit | 引入（C16）/ 保持 `setsid nohup` |

@@ -90,26 +90,65 @@ ImportError: libcudnn.so.9: cannot open shared object file
 | 依赖与代码分两层 | 依赖层几乎不变，代码层频繁变；现在 `upgrade.sh` 靠覆盖 hostPath，镜像 tag 与代码无关 |
 | `pip install --no-cache-dir` | 构建期缓存不进层 |
 | 构建末尾删 `**/tests`、`**/include`、`**/__pycache__`、`*.pyc` | 实测省 110 MB，零运行时影响 |
-| `requirements-gpu.txt` 覆盖层 + 安装脚本（已落地，见 5.1） | 现有 `requirements.txt` 声明的是 CPU 版 `paddlepaddle` / `faiss-cpu`，与运行时实际使用的 GPU 版不一致，靠注释让人手工换包，不可复现 |
+| 依赖拆分为核心 + 变体（已落地，见 5.1） | 改造前 `requirements.txt` 只声明 CPU 版 `paddlepaddle` / `faiss-cpu`，与运行时实际使用的 GPU 版不一致，靠注释让人手工换包，不可复现 |
 | 不要整份复制 conda 目录 | `conda-meta`、`bin`（33 MB）、`share`（20 MB）在运行时无用 |
 
 ### 5.1 已落地的文件
 
+依赖拆成"核心 + 单一变体"，避免 CPU 与 GPU 两套引擎在同一个环境里互相覆盖：
+
 | 文件 | 作用 |
 |---|---|
-| `requirements-gpu.txt` | GPU 覆盖层：锁定 torch 2.12.0+cu126、faiss-gpu-cu12、paddlepaddle-gpu、opencv-contrib-python，并声明 cu126 两个索引源 |
-| `scripts/common/install-requirements.sh` | 一键安装：装 base → 卸掉 CPU/重复变体 → 装 GPU 层 → 清 CUDA13 残留并复原 cu12 三件套 → 导入校验 |
+| `requirements.txt` | 核心依赖（FastAPI、文档解析、OCR 框架、transformers），三种形态完全相同；不再声明 `paddle` / `faiss` / `torch` |
+| `requirements-cpu.txt` | CPU 变体：`faiss-cpu` / `paddlepaddle` / `torch` |
+| `requirements-gpu.txt` | GPU 变体的三个框架 wheel（`torch 2.12.0+cu126` / `faiss-gpu-cu12` / `paddlepaddle-gpu`），用 `--no-deps` 安装 |
+| `requirements-gpu-runtime.txt` | 上面三个 wheel 被 `--no-deps` 跳过的依赖：14 个 `nvidia-*` 运行库 + numpy/packaging/protobuf 等，从主镜像正常安装 |
+| `scripts/common/install-requirements.sh` | 装核心 + 指定变体，末尾断言"同一引擎只存在一个 distribution"，再跑导入校验 |
 
 ```bash
 bash scripts/common/install-requirements.sh            # CPU 形态
-bash scripts/common/install-requirements.sh --gpu     # GPU 形态
+bash scripts/common/install-requirements.sh --gpu      # GPU 形态
 BISHON_PY=/opt/bishon-home/python-env/bin/python \
-  bash scripts/common/install-requirements.sh --gpu   # 指定已有环境
+  bash scripts/common/install-requirements.sh --gpu    # 指定已有环境
 ```
 
-脚本解决的是两个不可省略的细节：**卸载必须排在安装之前**（3.1 的共享目录互删），以及**换成 cu126 torch 后旧 cu13 wheels 不会自动消失**，需要显式清理并把被连带删除的 cu12 三件套复原。
+GPU 形态装三轮，顺序不能换：
 
-覆盖层让第 4 节的三项结构性问题在干净构建时自然消失：只有一份 GPU 变体，不再有双装。
+| 步骤 | 命令 | 为什么 |
+|---|---|---|
+| 1 | `pip install -r requirements.txt` | 核心依赖，与形态无关 |
+| 2 | `pip install -r requirements-gpu-runtime.txt` | CUDA 运行库 + 框架的普通依赖；从主镜像装，国内能跑满带宽 |
+| 3 | `pip install --no-deps -r requirements-gpu.txt` | 只装三个框架 wheel 本身，避免 pip 顺着 metadata 从 `pypi.nvidia.com` 拉 700MB 级依赖 |
+
+为什么放弃"先卸后装"：CPU 版与 GPU 版是**不同的 distribution**，但会往同一目录写文件（`paddle/`、`nvidia/`）。用工装顺序保证结果，只在"被卸的那个确实是本脚本装上的"这个前提成立时才安全；一旦包被别处间接带入（实测 `paddleocr` 并不依赖 `paddlepaddle`，CPU 版是 `requirements.txt` 自己声明的），卸载就会删掉另一个版本的文件——3.1、3.2 两次事故正是这样发生的。干净构建时不会出现双装，所以脚本只做校验（互斥断言），不做卸载。
+
+`opencv` 同理：`paddlex[ocr-core]` 已固定 `opencv-contrib-python==4.10.0.84`，因此 requirements 里不再声明 `opencv-python`，从源头避免两份 `cv2` 互相覆盖（第 4 节记录的现状双装来自旧安装方式，新环境不会复现）。
+
+### 5.2 为什么 GPU 形态要拆成两份文件
+
+三个框架对同一组 CUDA 库的版本是硬 pin（`==`），而且互斥：
+
+| 库 | torch 2.12.0+cu126 | paddlepaddle-gpu 3.3.1 |
+|---|---|---|
+| `nvidia-cudnn-cu12` | 9.10.2.21 | 9.5.1.17 |
+| `nvidia-nccl-cu12` | 2.29.3 | 2.25.1 |
+| `nvidia-cusparselt-cu12` | 0.7.1 | 0.6.3 |
+
+写在同一份 `-r` 里的结果是 `ResolutionImpossible`（实测），所以只能 `--no-deps` 装 wheel、
+另用一份文件提供依赖。CUDA 库统一取 **torch 的版本**，理由是实测这组版本能让 paddle 正常
+导入并推理（`paddle.device.is_compiled_with_cuda()` 为真、GPU 冒烟测试通过）；反过来把
+cudnn 降到 9.5.1.17 则会让 torch 报 `libcudnn.so.9` 缺失——这正是第 3.1 节那次事故的形态。
+
+拆开还有第二个收益：`nvidia-*` 从 `pypi.nvidia.com` 直连实测约 0.1MB/s，707MB 的 cudnn 要下
+近两小时；改从主镜像（清华源）装，实测 27MB/s。
+
+升级任一框架后必须重新核对依赖，否则校验阶段会在 `import torch/paddle` 处失败：
+
+```bash
+python -c "from importlib.metadata import metadata as m; print(m('torch').get_all('Requires-Dist'))"
+python -c "from importlib.metadata import metadata as m; print(m('paddlepaddle-gpu').get_all('Requires-Dist'))"
+python -c "from importlib.metadata import metadata as m; print(m('faiss-gpu-cu12').get_all('Requires-Dist'))"
+```
 
 ## 6 复现方式
 
@@ -127,7 +166,7 @@ cd <repo> && PYTHONPATH=. $ENV/bin/python -c \
 $ENV/bin/python -c "import torch, paddle, faiss; print(torch.cuda.is_available(), paddle.device.is_compiled_with_cuda(), faiss.get_num_gpus())"
 ```
 
-验收标准：三条命令分别输出 `routes 19`、`True True 1`。
+验收标准：三条命令分别输出 `routes 21`（新增 `/healthz`、`/readyz` 后）、`True True 1`。
 
 ## 附录：分析脚本要点
 

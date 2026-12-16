@@ -14,6 +14,7 @@
 #       --build-arg GIT_SHA=$(git rev-parse --short HEAD) .
 
 ARG CUDA_BASE=nvidia/cuda:12.6.3-runtime-ubuntu22.04
+ARG NODE_BASE=node:22-bookworm-slim
 
 # ---------------------------------------------------------------------------
 # base：系统依赖（pydeps 与 runtime 共用同一份，避免 apt 层重复）
@@ -72,7 +73,19 @@ RUN for url in \
     done \
     && bash /tmp/miniconda.sh -b -p "$CONDA_DIR" \
     && rm -f /tmp/miniconda.sh \
-    && "$CONDA_DIR/bin/conda" create -y -q -p /opt/miniconda3/envs/bishon python=3.11 \
+    && "$CONDA_DIR/bin/conda" clean -afy
+
+# 只在 conda-forge 上建环境：miniconda 新版对默认渠道（repo.anaconda.com/pkgs/*）
+# 强制要求交互式接受 ToS，非交互构建会直接 CondaToSNonInteractiveError 退出。
+# --override-channels 把 default 渠道整体关掉，避免任何一次解析回头撞上 ToS。
+RUN for ch in \
+        https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge \
+        https://conda.anaconda.org/conda-forge; do \
+        echo "trying channel $ch" && \
+        "$CONDA_DIR/bin/conda" create -y -q -p /opt/miniconda3/envs/bishon \
+            --override-channels -c "$ch" python=3.11 && break; \
+    done \
+    && /opt/miniconda3/envs/bishon/bin/python -V \
     && "$CONDA_DIR/bin/conda" clean -afy
 
 # 依赖 = 核心层 + 单一变体。四个文件都要进上下文：脚本按 --gpu/--cpu 选路径，
@@ -81,8 +94,15 @@ COPY requirements.txt requirements-cpu.txt requirements-gpu.txt requirements-gpu
 COPY scripts/common/install-requirements.sh /scripts/common/install-requirements.sh
 
 RUN chmod +x /scripts/common/install-requirements.sh \
-    && BISHON_PY="$BISHON_PY" bash /scripts/common/install-requirements.sh --gpu \
-    && SP="$CONDA_DIR/envs/bishon/lib/python3.11/site-packages" \
+    && BISHON_PY="$BISHON_PY" bash /scripts/common/install-requirements.sh --gpu --install-only
+
+# 校验单独成层，且只依赖 verify_env.py：改校验逻辑只重跑这几秒，不重下载 4GB wheel。
+# 构建期没有 libcuda.so.1（运行时由 nvidia-container-runtime 注入），verify_env.py
+# 会识别这种情况，对 paddle/paddleocr 只校验 wheel 与核心 .so，不做 import。
+COPY scripts/common/verify_env.py /scripts/common/verify_env.py
+RUN BISHON_PY="$BISHON_PY" bash /scripts/common/install-requirements.sh --gpu --verify-only
+
+RUN SP="$CONDA_DIR/envs/bishon/lib/python3.11/site-packages" \
     && find "$SP" -name __pycache__ -type d -prune -exec rm -rf {} + \
     && find "$SP" -name "*.pyc" -delete \
     && find "$SP" -maxdepth 3 -type d -name include -prune -exec rm -rf {} + \
@@ -91,11 +111,17 @@ RUN chmod +x /scripts/common/install-requirements.sh \
 # ---------------------------------------------------------------------------
 # frontend：Vue3 产物（app.py 只在 bishon_server/dist/bishon 存在时才挂载 /bishon）
 # ---------------------------------------------------------------------------
-FROM node:22-bookworm-slim AS frontend
+FROM ${NODE_BASE} AS frontend
+
+# 国内默认走 npmmirror；内网构建用 --build-arg NPM_REGISTRY=<内部源> 覆盖
+ARG NPM_REGISTRY=https://registry.npmmirror.com
 
 WORKDIR /build
 COPY front_end/package.json front_end/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+# lock 里 vue 3.3.13 + pinia 2.3.1 是开发机长期验证过的组合；但 pinia 2.3 声明的
+# peer 是 vue ^3.5.11，npm 10 的 npm ci 默认严格校验会 ERESOLVE。放行 peer 校验，
+# 装上的仍是 lock 锁定的版本，产物与开发机一致。
+RUN npm ci --no-audit --no-fund --legacy-peer-deps --registry="$NPM_REGISTRY"
 COPY front_end/ ./
 RUN npm run build
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/docker/publish-image.sh
 #
-# Push the locally-built bishon-cuda:<ver> image to one or both registries.
+# Push the locally-built bishon-app:<ver> image to one or both registries.
 # Manual trigger (no CI auto-push); run after build-image.sh whenever the
 # image content changes (Dockerfile, entrypoint.sh, or apt/conda versions).
 #
@@ -67,7 +67,7 @@ if [ -z "$TAG" ]; then
     [ -n "$TAG" ] || die "VERSION file is empty"
 fi
 
-LOCAL_IMAGE="bishon-cuda:$TAG"
+LOCAL_IMAGE="bishon-app:$TAG"
 log "looking for local image: $LOCAL_IMAGE"
 docker image inspect "$LOCAL_IMAGE" >/dev/null 2>&1 || \
     die "$LOCAL_IMAGE not built. Run: build-image.sh"
@@ -108,7 +108,7 @@ ensure_login() {
 
 push_to() {
     local registry_url="$1"
-    local image_path="$registry_url/bishon-cuda"
+    local image_path="$registry_url/bishon-app"
 
     log "tagging $LOCAL_IMAGE → $image_path:$TAG"
     docker tag "$LOCAL_IMAGE" "$image_path:$TAG"
@@ -147,4 +147,4 @@ esac
 log "done."
 # `|| true` because grep returns 1 on no match and `set -e` would abort
 # the script just before exit even though we already pushed successfully.
-docker images --format "{{.Repository}}:{{.Tag}}  {{.Size}}" | grep bishon-cuda | head -5 || true
+docker images --format "{{.Repository}}:{{.Tag}}  {{.Size}}" | grep bishon-app | head -5 || true

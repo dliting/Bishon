@@ -2,10 +2,13 @@
 # start.sh — start the Bishon V2 container on an installed host.
 #
 # Usage:
-#   bash start.sh --host-dir <dir>
+#   bash start.sh --host-dir <dir> [--network bridge|host]
 #
 # Reads the installed image tag from $HOST_DIR/.image-tag (written by install).
 # Restarts cleanly if a same-name container already exists.
+#
+# 数据面：整个 <host-dir> 挂到容器 /data（BISHON_HOME），只读代码在镜像里。
+# 配置面：--env-file <host-dir>/.env，进程环境优先于 .env 文件（C2 契约）。
 
 set -euo pipefail
 
@@ -19,9 +22,9 @@ while [[ $# -gt 0 ]]; do
             cat <<EOF
 start.sh — Start the Bishon V2 container.
 
-Reads .image-tag and .accelerator from <host-dir>, runs the container with
--v <host-dir>:/opt/bishon-home + --env-file <host-dir>/.env + GPU flags,
-then polls /api/health up to 180s (cold-start budget for model loading).
+Reads .image-tag / .accelerator from <host-dir>, runs the container with
+-v <host-dir>:/data + --env-file <host-dir>/.env + GPU flags, then polls
+/healthz up to 180s (cold-start budget for model loading).
 
 USAGE
   bash $0 --host-dir <dir> [--network bridge|host]
@@ -29,7 +32,8 @@ USAGE
 FLAGS
   --host-dir <dir>   Directory created by install.sh. Must contain
                      .image-tag, .accelerator (optional, defaults to cuda),
-                     and .env.
+                     and .env. Sub-dirs BISHON_DB/ logs/ models/ become the
+                     container's /data/{BISHON_DB,logs,models}.
   --network <mode>   Docker network mode (default: bridge).
                      - bridge: port mapping via -p 8777:8777 (isolated).
                      - host:   share host network stack; no port mapping.
@@ -68,6 +72,11 @@ command -v curl >/dev/null   || die "curl not found on PATH"
 
 [ -f "$HOST_DIR/.env" ] || die "$HOST_DIR/.env missing. Run install.sh first."
 
+# 模型卷是必需的：OCR / Rerank 权重不在镜像里（1.3GB，且换模型不该重建镜像）。
+if [ -z "$(ls -A "$HOST_DIR/models" 2>/dev/null)" ]; then
+    die "$HOST_DIR/models is empty. Extract models first: tar -xzf bishon-models-<ver>.tar.gz -C $HOST_DIR"
+fi
+
 # --- 1. Remove any same-name container ---------------------------------------
 if docker ps -a --format '{{.Names}}' | grep -qx bishon; then
     log "removing existing container 'bishon'"
@@ -93,10 +102,6 @@ EOF
             exit 1
         fi
         GPU_FLAGS=(--gpus all)
-        ;;
-    ascend)
-        # Placeholder: real flags will be --device /dev/davinci0 etc.
-        die "accelerator=ascend not implemented in this round"
         ;;
     *)
         die "unknown accelerator '$ACC' in $HOST_DIR/.accelerator"
@@ -131,49 +136,49 @@ docker run -d \
     "${GPU_FLAGS[@]}" \
     "${NET_FLAGS[@]}" \
     --env-file "$HOST_DIR/.env" \
-    -v "$HOST_DIR:/opt/bishon-home" \
+    -e BISHON_HOME=/data \
+    -e MODELS_DIR=/data/models \
+    -e BISHON_LOG_SINKS="${BISHON_LOG_SINKS:-stdout}" \
+    -v "$HOST_DIR:/data" \
     "${WSL_DRIVER_FLAG[@]}" \
     --restart unless-stopped \
     "$IMAGE" \
     >/dev/null
 log "container started"
 
-# --- 4. Health check (避坑指南 #5) -------------------------------------------
+# --- 4. Health check ---------------------------------------------------------
 # Cold start is heavy: torch/paddle/transformers/faiss first imports ~20-40s,
 # then init_cfg() loads Rerank + PaddleOCR models ~30-60s. Poll 180s before
-# declaring failure.
-log "waiting for /api/health (up to 180s) ..."
+# declaring failure. /healthz 只证明进程活着，不碰模型与 GPU。
+log "waiting for /healthz (up to 180s) ..."
 for i in $(seq 1 90); do
-    if curl -fsS http://localhost:8777/api/health >/dev/null 2>&1; then
+    if curl -fsS http://localhost:8777/healthz >/dev/null 2>&1; then
         log "Bishon is up (after $((i*2))s)"
-        # Static-asset check (避坑指南 #4 陷阱 2). A missing dist/ would let
-        # the API come up while the UI is broken — fail loudly rather than
-        # discover at user-complaint time.
-        dist_index="$HOST_DIR/bishon/bishon_kernel/bishon_server/dist/bishon/index.html"
+        # 前端产物在镜像里，宿主上看不到文件，只能在容器内校验。
+        if ! docker exec bishon test -f \
+            /opt/bishon/app/bishon_kernel/bishon_server/dist/bishon/index.html; then
+            die "镜像内缺前端产物 dist/bishon/index.html。/bishon/ 会 404 —— 检查 Dockerfile.app 的 frontend 阶段。"
+        fi
         http_code="$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8777/bishon/ || true)"
         if [ "$http_code" != "200" ]; then
-            if [ ! -f "$dist_index" ]; then
-                die "/bishon/ returned HTTP $http_code and $dist_index is missing. Rebuild frontend (cd front_end && npm run build), copy front_end/dist to bishon_kernel/bishon_server/, then re-run make-release.sh + upgrade.sh."
-            fi
-            die "/bishon/ returned HTTP $http_code despite $dist_index existing. Check container logs: docker logs bishon"
+            die "/bishon/ returned HTTP $http_code although dist exists. Check container logs: docker logs bishon"
         fi
         log "UI assets served at /bishon/ (200 OK)"
         # Verify a JS asset is reachable (catches wrong base path where
         # index.html references /assets/... instead of /bishon/assets/...).
-        if [ -f "$dist_index" ]; then
-            asset_path="$(grep -oP 'src="/bishon/assets/[^"]+' "$dist_index" 2>/dev/null | head -1 | sed 's/src="//')"
-            if [ -n "$asset_path" ]; then
-                asset_code="$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:8777$asset_path" || true)"
-                if [ "$asset_code" != "200" ]; then
-                    die "UI index.html OK but asset $asset_path returned HTTP $asset_code. Frontend base path may be wrong — check front_end/.env.production has VITE_APP_WEB_PREFIX=/bishon."
-                fi
-                log "UI asset $asset_path OK (200)"
+        asset_path="$(docker exec bishon sh -c 'grep -oE "src=\"/bishon/assets/[^\"]+" /opt/bishon/app/bishon_kernel/bishon_server/dist/bishon/index.html | head -1 | sed "s/src=\"//"' 2>/dev/null || true)"
+        if [ -n "$asset_path" ]; then
+            asset_code="$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:8777$asset_path" || true)"
+            if [ "$asset_code" != "200" ]; then
+                die "UI index.html OK but asset $asset_path returned HTTP $asset_code. Frontend base path may be wrong — check front_end/.env.production has VITE_APP_WEB_PREFIX=/bishon."
             fi
+            log "UI asset $asset_path OK (200)"
         fi
         log ""
         log "✓ 服务已启动"
         log "  Web:    http://localhost:8777/bishon/"
-        log "  API:    http://localhost:8777/api/health"
+        log "  探针:   http://localhost:8777/healthz  /readyz"
+        log "  面板:   http://localhost:8777/api/health"
         log ""
         log "  日志:"
         log "    容器:  docker logs -f bishon"
@@ -181,12 +186,7 @@ for i in $(seq 1 90); do
         log "    问答:  tail -f $HOST_DIR/logs/qa_logs/qa.log"
         log ""
         log "  停止: bash $HOST_DIR/scripts/docker/stop.sh --host-dir $HOST_DIR"
-        log "  升级: bash $HOST_DIR/scripts/docker/upgrade.sh --host-dir $HOST_DIR --release <new-tar>"
-        if [ -d "$HOST_DIR/node-env" ] && [ ! -f "$HOST_DIR/node-env/.skip-node" ]; then
-            log "  前端热重构: 已启用（改 front_end/src 后重启容器自动 npm run build）"
-        else
-            log "  前端热重构: 未启用（如需改前端，运行 install.sh --node <tar>）"
-        fi
+        log "  升级: bash $HOST_DIR/scripts/docker/upgrade.sh --host-dir $HOST_DIR --image bishon-app:<new-ver>"
         exit 0
     fi
     sleep 2

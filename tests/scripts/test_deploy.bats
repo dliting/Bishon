@@ -40,7 +40,7 @@ REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
     run bash "$REPO_ROOT/deploy.sh" \
         --native-windows --non-interactive --dry-run --no-save-config \
         --mode docker-online --host-dir /tmp/bats-deploy-$$ \
-        --release /tmp/nope.tar.gz --registry aliyun \
+        --registry aliyun \
         --models-source skip
     [ "$status" -eq 0 ]
     [[ "$output" == *"mode:          docker-online"* ]]
@@ -53,7 +53,7 @@ REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
     run bash "$REPO_ROOT/deploy.sh" \
         --native-windows --non-interactive --dry-run --no-save-config \
         --mode docker-offline --host-dir /tmp/bats-deploy-$$ \
-        --release /tmp/nope.tar.gz --image /tmp/nope-img.tar \
+        --image /tmp/nope-img.tar \
         --models-source skip
     [ "$status" -eq 0 ]
     [[ "$output" == *"image source:  load"* ]]
@@ -138,7 +138,7 @@ REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
     run bash "$REPO_ROOT/deploy.sh" \
         --native-windows --non-interactive --dry-run \
         --mode docker-online --host-dir "$tmp" \
-        --release /tmp/nope.tar.gz --registry ghcr \
+        --registry ghcr \
         --models-source skip
     [ "$status" -eq 0 ]
     [ ! -f "$tmp/deploy.conf" ] || \

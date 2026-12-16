@@ -3,7 +3,7 @@
 # 不直接执行——继承 deploy.sh 的 set -euo pipefail 和变量。
 # 
 # 设置以下变量后返回到 deploy.sh：
-#   MODE, HOST_DIR, RELEASE_TAR, IMAGE_TAR, IMAGE_SOURCE,
+#   MODE, HOST_DIR, IMAGE_TAR, IMAGE_SOURCE,
 #   REGISTRY, TAG, MODELS_SOURCE, MODELS_TAR, MODELS_DIR,
 #   SOURCE_DIR, CONDA_ENV, INSTALL_DEPS, BUNDLE_DIR
 
@@ -121,7 +121,7 @@ ask_choice() {
 # Sets BUNDLE_DIR, BUNDLE_SOURCE_DIR, and auto-globs release/image/models tarballs.
 if [ -z "$BUNDLE_DIR" ]; then
     for cand in "$PWD" "$(dirname "$SCRIPT_DIR")"; do
-        if ls "$cand"/bishon-release-*.tar.gz >/dev/null 2>&1; then
+        if ls "$cand"/bishon-app-image-*.tar >/dev/null 2>&1; then
             BUNDLE_DIR="$cand"
             log "auto-detected bundle dir: $BUNDLE_DIR"
             break
@@ -151,10 +151,8 @@ if [ -n "$BUNDLE_DIR" ]; then
             log "auto-detected $descr: ${!var}"
         fi
     }
-    glob_bundle RELEASE_TAR 'bishon-release-*.tar.gz' 'release tarball'
-    glob_bundle IMAGE_TAR   'bishon-cuda-image-*.tar' 'image tarball'
+    glob_bundle IMAGE_TAR   'bishon-app-image-*.tar' 'image tarball'
     glob_bundle MODELS_TAR  'bishon-models-*.tar.gz'  'models tarball'
-    glob_bundle PYENV_TAR   'bishon-pyenv-*.tar.gz'   'pyenv tarball'
     # If models tarball detected, switch default models-source to tarball.
     if [ -n "$MODELS_TAR" ] && [ -z "$MODELS_SOURCE" ]; then
         MODELS_SOURCE="tarball"
@@ -210,23 +208,12 @@ case "$MODE" in
         # BUNDLE_DIR somehow wasn't found then but is discoverable now.)
         if [ "$MODE" = "docker-offline" ] && [ -z "$BUNDLE_DIR" ]; then
             for cand in "$PWD" "$(dirname "$HOST_DIR")" "$(dirname "$0")"; do
-                if ls "$cand"/bishon-release-*.tar.gz >/dev/null 2>&1; then
+                if ls "$cand"/bishon-app-image-*.tar >/dev/null 2>&1; then
                     BUNDLE_DIR="$cand"
                     log "auto-detected bundle dir: $BUNDLE_DIR"
                     break
                 fi
             done
-        fi
-
-        [ -n "$RELEASE_TAR" ] || RELEASE_TAR=$(ask_path \
-            "release tarball path? (from make-release.sh; carries source + scripts)" \
-            "$RELEASE_TAR")
-
-        # pyenv tarball is required for first-time install
-        if [[ "$MODE" == docker-* ]] && [ -z "$PYENV_TAR" ]; then
-            PYENV_TAR=$(ask_path \
-                "pyenv tarball path? (bishon-pyenv-*.tar.gz, required for first install)" \
-                "$PYENV_TAR")
         fi
 
         if [ "$MODE" = "docker-online" ]; then
@@ -244,10 +231,10 @@ case "$MODE" in
             if [ -z "$IMAGE_TAR" ]; then
                 # If docker image exists locally but the tar wasn't shipped in the
                 # bundle, auto-save it now so the user doesn't have to type a path.
-                LOCAL_IMAGE="bishon-cuda:${TAG:-$(head -1 "$BUNDLE_DIR/VERSION" 2>/dev/null | tr -d '[:space:]' || echo unknown)}"
+                LOCAL_IMAGE="bishon-app:${TAG:-$(head -1 "$BUNDLE_DIR/VERSION" 2>/dev/null | tr -d '[:space:]' || echo unknown)}"
                 if docker image inspect "$LOCAL_IMAGE" >/dev/null 2>&1; then
                     log "docker image $LOCAL_IMAGE exists locally — saving as tarball"
-                    IMAGE_TAR="$BUNDLE_DIR/$LOCAL_IMAGE.tar"   # bishon-cuda:2.1.0.tar
+                    IMAGE_TAR="$BUNDLE_DIR/bishon-app-image-${TAG:-unknown}.tar"
                     docker save "$LOCAL_IMAGE" -o "$IMAGE_TAR"
                     log "saved $IMAGE_TAR (use --skip-image in make-release.sh to avoid this step)"
                 fi
@@ -322,7 +309,6 @@ log "=== deployment summary ==="
 log "  mode:          $MODE"
 case "$MODE" in
     docker-*) log "  host-dir:      $HOST_DIR"
-              log "  release:       $RELEASE_TAR"
               log "  image source:  $IMAGE_SOURCE"
               if [ "$IMAGE_SOURCE" = "pull" ]; then log "  registry:      $REGISTRY"; fi
               if [ "$IMAGE_SOURCE" = "load" ] && [ -n "$IMAGE_TAR" ]; then

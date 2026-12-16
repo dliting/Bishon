@@ -20,7 +20,6 @@ DRY_RUN=false
 START_AFTER=true
 MODE=""
 HOST_DIR=""
-RELEASE_TAR=""
 IMAGE_TAR=""
 IMAGE_SOURCE=""
 REGISTRY="ghcr"
@@ -28,7 +27,6 @@ TAG=""
 MODELS_SOURCE=""
 MODELS_TAR=""
 MODELS_DIR=""
-PYENV_TAR=""
 NETWORK="bridge"
 SOURCE_DIR=""
 CONDA_ENV=""
@@ -46,7 +44,6 @@ while [[ $# -gt 0 ]]; do
         --no-start)        START_AFTER=false; shift ;;
         --mode)            MODE="$2"; shift 2 ;;
         --host-dir)        HOST_DIR="$2"; shift 2 ;;
-        --release)         RELEASE_TAR="$2"; shift 2 ;;
         --image)           IMAGE_TAR="$2"; IMAGE_SOURCE="load"; shift 2 ;;
         --pull)            IMAGE_SOURCE="pull"; shift ;;
         --image-source)    IMAGE_SOURCE="$2"; shift 2 ;;
@@ -55,7 +52,6 @@ while [[ $# -gt 0 ]]; do
         --models-source)   MODELS_SOURCE="$2"; shift 2 ;;
         --models)          MODELS_TAR="$2"; MODELS_SOURCE="tarball"; shift 2 ;;
         --models-dir)      MODELS_DIR="$2"; MODELS_SOURCE="directory"; shift 2 ;;
-        --pyenv)           PYENV_TAR="$2"; shift 2 ;;
         --network)         NETWORK="$2"; shift 2 ;;
         --source-dir)      SOURCE_DIR="$2"; shift 2 ;;
         --conda-env)       CONDA_ENV="$2"; shift 2 ;;
@@ -124,7 +120,7 @@ PF_ARGS=(--mode "$MODE_FOR_PF")
 [ -n "$VERSION_FOR_PF" ] && PF_ARGS+=(--version "$VERSION_FOR_PF")
 bash "$SCRIPT_DIR/scripts/common/preflight.sh" "${PF_ARGS[@]}" 2>&1 | sed 's/^/  /' || true
 
-# --- Wizard (sets MODE, HOST_DIR, RELEASE_TAR, etc.) -------------------------
+# --- Wizard (sets MODE, HOST_DIR, IMAGE_TAR, etc.) ---------------------------
 source "$SCRIPT_DIR/scripts/common/wizard.sh"
 
 # --- Save config (non dry-run) -----------------------------------------------
@@ -134,7 +130,6 @@ if ! $DRY_RUN && $SAVE_CONFIG && [ -n "$HOST_DIR" ]; then
 # Auto-saved by deploy.sh
 MODE="$MODE"
 HOST_DIR="$HOST_DIR"
-RELEASE_TAR="$RELEASE_TAR"
 IMAGE_TAR="$IMAGE_TAR"
 IMAGE_SOURCE="$IMAGE_SOURCE"
 REGISTRY="$REGISTRY"
@@ -142,7 +137,6 @@ TAG="$TAG"
 MODELS_SOURCE="$MODELS_SOURCE"
 MODELS_TAR="$MODELS_TAR"
 MODELS_DIR="$MODELS_DIR"
-PYENV_TAR="$PYENV_TAR"
 NETWORK="$NETWORK"
 SOURCE_DIR="$SOURCE_DIR"
 CONDA_ENV="$CONDA_ENV"
@@ -173,7 +167,7 @@ fi
 
 case "$MODE" in
     docker-online|docker-offline)
-        INSTALL_ARGS=(--host-dir "$HOST_DIR" --release "$RELEASE_TAR")
+        INSTALL_ARGS=(--host-dir "$HOST_DIR")
         case "$IMAGE_SOURCE" in
             pull)     INSTALL_ARGS+=(--pull --registry "$REGISTRY") ;;
             load)     INSTALL_ARGS+=(--image "$IMAGE_TAR") ;;
@@ -182,10 +176,8 @@ case "$MODE" in
         [ -n "$TAG" ] && INSTALL_ARGS+=(--tag "$TAG")
         if [ "$MODELS_SOURCE" = "tarball" ]; then
             INSTALL_ARGS+=(--models "$MODELS_TAR")
-        elif [ "$MODELS_SOURCE" = "directory" ]; then
-            INSTALL_ARGS+=(--models-dir "$MODELS_DIR")
         fi
-        [ -n "$PYENV_TAR" ] && INSTALL_ARGS+=(--pyenv "$PYENV_TAR")
+        INSTALL_ARGS+=(--network "$NETWORK")
         bash "$SCRIPT_DIR/scripts/docker/install.sh" "${INSTALL_ARGS[@]}"
         # Persist network mode so start.sh reads it on subsequent restarts.
         echo "$NETWORK" > "$HOST_DIR/.network"

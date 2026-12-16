@@ -54,7 +54,7 @@ CHECK_ROOT="${SOURCE_DIR:-$REPO_ROOT}"
 echo "=== Bishon v2 preflight (mode=$MODE) ==="
 
 # --- 1. bishon env ----------------------------------------------------------
-if $SRC_ONLY; then
+if $SRC_ONLY || [ "$MODE" != "bare-metal" ]; then
     p "python-env check skipped (--src-only)"
 elif [ -d "$ENV_SRC/bin" ]; then
     p "bishon env at $ENV_SRC"
@@ -71,7 +71,7 @@ else
 fi
 
 # --- 3. Env critical deps ---------------------------------------------------
-if $SRC_ONLY; then
+if $SRC_ONLY || [ "$MODE" != "bare-metal" ]; then
     p "bishon env import check skipped (--src-only)"
 else
     res="$(echo "import fastapi,uvicorn,torch,faiss,paddle,transformers,langchain; print(\"OK\")" \
@@ -98,7 +98,7 @@ else
 fi
 
 # --- 5. PaddleOCR models ----------------------------------------------------
-if $SRC_ONLY; then
+if $SRC_ONLY || [ "$MODE" != "bare-metal" ]; then
     p "models checks skipped (--src-only)"
 else
     paddle_dir="${MODELS_DIR:-$CHECK_ROOT/models}/paddleocr_models"
@@ -141,15 +141,15 @@ case "$MODE" in
             p "docker available: $(docker --version)"
             if [ -n "$VERSION" ]; then
                 # We don't pull here (network heavy); just confirm registry connectivity is plausible.
-                info "image bishon-cuda:$VERSION will be pulled at install time"
+                info "image bishon-app:$VERSION will be pulled at install time"
             fi
         fi
         ;;
     release|docker-offline)
-        if $SRC_ONLY; then
+        if $SRC_ONLY || [ "$MODE" != "bare-metal" ]; then
             p "docker image check skipped (--src-only)"
         elif [ -n "$VERSION" ]; then
-            IMAGE_TAG="bishon-cuda:$VERSION"
+            IMAGE_TAG="bishon-app:$VERSION"
             if docker image inspect "$IMAGE_TAG" >/dev/null 2>&1; then
                 p "docker image: $IMAGE_TAG"
             else

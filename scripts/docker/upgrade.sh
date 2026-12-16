@@ -1,74 +1,60 @@
 #!/usr/bin/env bash
-# upgrade.sh — upgrade code/models/(optional) env on an installed host.
+# upgrade.sh — 在已安装的 host 上换镜像，并可选更新模型与部署脚本。
 #
 # Usage:
-#   bash upgrade.sh --host-dir <dir> --release <new-release.tar.gz>
+#   bash upgrade.sh --host-dir <dir> (--image <tar> | --pull [--tag ver] | --image-ref bishon-app:ver)
+#       [--models <tar.gz>] [--no-restart]
 #
-# Overlays new files on top of existing directories (with timestamped backup):
-#   - bishon/           (source code)
-#   - models/           (model weights)
-#   - scripts/          (deploy scripts: start.sh, stop.sh, etc.)
-#   - python-env/       (only if --pyenv <tar> is provided)
+# 与旧链路的差别：代码与 Python 环境都在镜像里，所以"升级代码"= 换镜像，
+# 不再覆盖 $HOST_DIR/bishon、不再注入 python-env。旧镜像默认保留，回滚只需
+# 把 .image-tag 写回旧值再重启。
 #
-# Overlay preserves runtime data (BISHON_DB symlinks, __pycache__, logs)
-# that is NOT in the release tarball. Stale source files from old versions
-# may remain but are harmless.
-#
-# NEVER touched:
-#   - .env              (user config)
-#   - BISHON_DB/        (runtime data)
-#   - logs/             (runtime logs)
-#   - .image-tag, .accelerator, .network
-#
-# After upgrade, restart the container: stop.sh && start.sh.
+# NEVER touched: .env / BISHON_DB/ / logs/ / models/（除显式 --models）/
+#                .accelerator / .network
 
 set -euo pipefail
 
 HOST_DIR=""
-RELEASE_TAR=""
-NODE_TAR=""
-PYENV_TAR=""
+IMAGE_TAR=""
+IMAGE_REF=""
+MODELS_TAR=""
+IMAGE_SOURCE="existing"     # load | pull | existing
+REGISTRY="ghcr"
+TAG=""
+NO_RESTART=false
+
+REGISTRY_GHCR="ghcr.io/dliting"
+REGISTRY_ALIYUN="crpi-cpr1xsemy1pzwjoc.cn-beijing.personal.cr.aliyuncs.com/dliting"
+REGISTRY_ALIYUN_VPC="crpi-cpr1xsemy1pzwjoc-vpc.cn-beijing.personal.cr.aliyuncs.com/dliting"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --host-dir) HOST_DIR="$2";    shift 2 ;;
-        --release)  RELEASE_TAR="$2"; shift 2 ;;
-        --node)     NODE_TAR="$2";    shift 2 ;;
-        --pyenv)    PYENV_TAR="$2";   shift 2 ;;
+        --host-dir)   HOST_DIR="$2";   shift 2 ;;
+        --image)      IMAGE_TAR="$2"; IMAGE_SOURCE="load"; shift 2 ;;
+        --pull)       IMAGE_SOURCE="pull"; shift ;;
+        --image-ref)  IMAGE_REF="$2";  shift 2 ;;
+        --models)     MODELS_TAR="$2"; shift 2 ;;
+        --tag)        TAG="$2";        shift 2 ;;
+        --registry)   REGISTRY="$2";   shift 2 ;;
+        --vpc)        REGISTRY="aliyun-vpc"; shift ;;
+        --no-restart) NO_RESTART=true; shift ;;
         -h|--help)
             cat <<EOF
-upgrade.sh — Upgrade code/models/scripts on an installed host (in place).
-
-Overlays new files on top of existing directories in <host-dir> from a new
-release tarball. Preserves runtime data (BISHON_DB, logs, __pycache__).
-Optionally overlays python-env/ via --pyenv. Optionally replaces node-env/
-via --node. Never touches .env, BISHON_DB/, logs/, .image-tag, .accelerator.
-
-After upgrade, restart the container: stop.sh && start.sh.
+upgrade.sh — 换镜像升级（代码在镜像里，数据在 host-dir）。
 
 USAGE
-  bash $0 --host-dir <dir> --release <new-release.tar.gz> [--node <node-tar>] [--pyenv <pyenv-tar>]
+  bash $0 --host-dir <dir> (--image <tar> | --pull [--tag <ver>] | --image-ref <ref>)
+          [--models <tar.gz>] [--no-restart]
 
 FLAGS
-  --host-dir <dir>     Directory created by install.sh.
-  --release <tar.gz>   New release tarball (from make-release.sh).
-                       Use --skip-pyenv --skip-models in make-release.sh for
-                       code-only patches — much smaller tarball.
-  --node <tar.gz>      (Optional) Node toolchain tarball from make-release.sh.
-                       Atomically replaces node-env/ to upgrade Node or
-                       node_modules without rebuilding the docker image.
-  --pyenv <tar.gz>     (Optional) Python conda env tarball from make-release.sh.
-                       Overlays new files on top of existing python-env/ (with
-                       timestamped backup). Required when Python deps change.
+  --host-dir <dir>     install.sh 创建的目录。
+  --image <tar.gz>     docker save 出来的镜像包（离线升级）。
+  --pull               从 registry 拉新镜像（需先 docker login）。
+  --image-ref <ref>    本地已有镜像，如 bishon-app:2.2.1。
+  --models <tar.gz>    需要同时换模型时提供。
+  --no-restart         只切镜像与文件，不重启容器。
 
-EXAMPLES
-  bash $0 --host-dir /var/lib/bishon \\
-      --release bishon-release-2.2.1.tar.gz
-
-  # Upgrade frontend dependencies only:
-  bash $0 --host-dir /var/lib/bishon \\
-      --release bishon-release-2.2.1.tar.gz \\
-      --node   bishon-node-2.2.1.tar.gz
+回滚：把 .image-tag 写回旧 tag，再 start.sh。
 EOF
             exit 0 ;;
         *) echo "unknown arg: $1" >&2; exit 1 ;;
@@ -82,176 +68,102 @@ source "$(dirname "$0")/../common/utils.sh"
 log() { bishon_log "$@"; }
 die() { bishon_die "$@"; }
 
-[ -n "$HOST_DIR" ] || { echo "usage: $0 --host-dir <dir> --release <tar>" >&2; exit 1; }
-[ -f "$RELEASE_TAR" ] || die "release tar not found: $RELEASE_TAR"
-[ -z "$NODE_TAR" ] || [ -f "$NODE_TAR" ] || die "node tar not found: $NODE_TAR"
-[ -z "$PYENV_TAR" ] || [ -f "$PYENV_TAR" ] || die "pyenv tar not found: $PYENV_TAR"
-[ -d "$HOST_DIR/bishon" ] || die "$HOST_DIR does not look installed (no bishon/ subdir). Run install.sh first."
-# Fail fast if other install artifacts are missing — upgrade cannot repair
-# them, and continuing would let start.sh fail later with a confusing
-# 'python-env/bin missing' or '.image-tag missing' error.
-[ -f "$HOST_DIR/.image-tag" ]     || die "$HOST_DIR/.image-tag missing. Was install.sh ever run?"
-[ -d "$HOST_DIR/python-env/bin" ] || die "$HOST_DIR/python-env/bin missing. Upgrade cannot repair a broken env; re-run install.sh."
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
+[ -n "$HOST_DIR" ] || { echo "usage: $0 --host-dir <dir> (--image <tar> | --pull | --image-ref <ref>)" >&2; exit 1; }
 HOST_DIR="$(readlink -f "$HOST_DIR")"
-TS="$(date +%Y%m%d-%H%M%S)"
+[ -f "$HOST_DIR/.image-tag" ] || die "$HOST_DIR/.image-tag missing. Was install.sh ever run?"
+[ -z "$MODELS_TAR" ] || [ -f "$MODELS_TAR" ] || die "models tar not found: $MODELS_TAR"
 
-# Pre-flight: check available disk space. The overlay approach backs up each
-# directory before overlaying, so peak usage = current size + backup size +
-# tarball extraction. On a 40 GB minimum disk this can be tight.
-MIN_AVAIL=5
-[ -n "$PYENV_TAR" ] && MIN_AVAIL=10
-avail_gb="$(df -P "$HOST_DIR" | awk 'NR==2 {printf "%.0f", $4/1024/1024}')"
-if [ "$avail_gb" -lt "$MIN_AVAIL" ]; then
-    die "Only ${avail_gb} GB free on $HOST_DIR — need at least ${MIN_AVAIL} GB for upgrade backup. Free space or use a src-only release."
+OLD_TAG="$(cat "$HOST_DIR/.image-tag")"
+
+case "$REGISTRY" in
+    ghcr)       REGISTRY_URL="$REGISTRY_GHCR" ;;
+    aliyun)     REGISTRY_URL="$REGISTRY_ALIYUN" ;;
+    aliyun-vpc) REGISTRY_URL="$REGISTRY_ALIYUN_VPC" ;;
+    *)          REGISTRY_URL="$REGISTRY" ;;
+esac
+
+if [ -z "$TAG" ]; then
+    VERSION_FILE="$REPO_ROOT/VERSION"
+    [ -f "$VERSION_FILE" ] && TAG="$(tr -d '[:space:]' < "$VERSION_FILE")" || true
 fi
 
-# Same-FS mktemp so `mv` is atomic (see install.sh for rationale).
-TMP_DIR="$(mktemp -d -p "$HOST_DIR" .tmp.upgrade.XXXXXX)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+# --- 1. 取新镜像 -------------------------------------------------------------
+case "$IMAGE_SOURCE" in
+    load)
+        log "loading image from $IMAGE_TAR ..."
+        NEW_TAG="$(docker load -i "$IMAGE_TAR" | sed -n 's/^Loaded image: //p' | head -1)"
+        [ -n "$NEW_TAG" ] || die "could not parse image tag from docker load output"
+        ;;
+    pull)
+        [ -n "$TAG" ] || die "--tag required with --pull"
+        REMOTE="$REGISTRY_URL/bishon-app:$TAG"
+        LOCAL="bishon-app:$TAG"
+        log "pulling $REMOTE ..."
+        docker pull "$REMOTE" || die "docker pull failed (registry may require login)"
+        docker tag "$REMOTE" "$LOCAL" || die "failed to tag $REMOTE as $LOCAL"
+        NEW_TAG="$LOCAL"
+        ;;
+    existing)
+        [ -n "$IMAGE_REF" ] || die "--image-ref required (e.g. bishon-app:2.2.1)"
+        docker image inspect "$IMAGE_REF" >/dev/null 2>&1 || die "image $IMAGE_REF not present locally"
+        NEW_TAG="$IMAGE_REF"
+        ;;
+esac
 
-log "extracting $RELEASE_TAR ..."
-tar -xzf "$RELEASE_TAR" -C "$TMP_DIR"
+log "upgrade image: $OLD_TAG → $NEW_TAG"
+[ "$OLD_TAG" = "$NEW_TAG" ] && log "NOTE: tag 未变，容器会按同一镜像重建（用于改挂载/环境变量）。"
 
-# Snapshot what's in the tarball BEFORE we move things out of TMP_DIR.
-# These are information-only (consumed by the summary printout at the bottom).
-[ -d "$TMP_DIR/bishon" ]     && REPLACED_BISHON="yes" || REPLACED_BISHON="no"
-[ -d "$TMP_DIR/models" ]     && REPLACED_MODELS="yes" || REPLACED_MODELS="no"
-[ -d "$TMP_DIR/scripts" ]    && REPLACED_SCRIPTS="yes" || REPLACED_SCRIPTS="no"
+# --- 2. 镜像自检（同 install.sh）---------------------------------------------
+docker run --rm --entrypoint sh "$NEW_TAG" -c '
+    set -e
+    [ -d /opt/bishon/app/bishon_kernel ] || { echo "missing bishon_kernel"; exit 1; }
+    [ -x /entrypoint.sh ] || { echo "missing /entrypoint.sh"; exit 1; }
+    /opt/miniconda3/envs/bishon/bin/python -c "import bishon_kernel.configs.paths" 2>/dev/null \
+        || { echo "missing C1 path contract"; exit 1; }
+' || die "image $NEW_TAG self-check failed（不是自包含镜像）"
+log "image self-check OK"
 
-# Directory replace helper:
-#   1. Back up current directory (full copy, preserves all runtime data)
-#   2. Overlay new files on top of current directory (cp -a)
-#
-# Why overlay (cp into existing) instead of swap (mv away, mv new in):
-#   - Runtime data lives inside bishon/ as symlinks (BISHON_DB, logs) and
-#     caches (__pycache__).  These are NOT in the release tarball.
-#   - Overlay preserves them: new source files overwrite old ones, runtime
-#     data stays because the tarball doesn't contain files with those names.
-#   - Swap would require a "restore runtime data" step that's fragile —
-#     any missed data type would be lost.
-#   - Stale source files from old versions may remain, but they are harmless.
-#
-# Backups are cleaned up best-effort at the end.  Root-owned __pycache__
-# files may prevent deletion — such backups are reported with a sudo command.
-replace_dir() {
-    local name="$1"
-    local new="$TMP_DIR/$name"
-    local cur="$HOST_DIR/$name"
-    local old="$HOST_DIR/$name.old.$TS"
-    [ -d "$new" ] || return 0
-
-    # Step 1: Full backup of current directory.
-    if [ -d "$cur" ]; then
-        cp -a "$cur" "$old"
-        STALE_BACKUPS+=("$old")
-    fi
-
-    # Step 2: Overlay new files on top of current directory.
-    # cp -a preserves permissions, symlinks, and timestamps.
-    # Files in the tarball overwrite old ones; files NOT in the tarball
-    # (runtime symlinks, __pycache__) are preserved.
-    cp -a "$new/." "$cur/"
-
-    log "replaced $name/"
-}
-
-STALE_BACKUPS=()
-STALE_FAILED=()
-
-replace_dir "bishon"
-replace_dir "models"
-replace_dir "scripts"
-
-# --- python-env from separate tarball (optional) ----------------------------
-PYENV_REPLACED="no"
-if [ -n "$PYENV_TAR" ]; then
-    log "upgrading python-env from $PYENV_TAR"
-    TMP_PYENV="$(mktemp -d -p "$HOST_DIR" .tmp.pyenv.XXXXXX)"
-    tar -xzf "$PYENV_TAR" -C "$TMP_PYENV"
-    [ -d "$TMP_PYENV/python-env" ] || { rm -rf "$TMP_PYENV"; die "pyenv tarball did not produce python-env/ directory"; }
-    # Overlay: new files overwrite old, runtime data preserved.
-    if [ -d "$HOST_DIR/python-env" ]; then
-        OLD_PYENV="$HOST_DIR/python-env.old.$TS"
-        cp -a "$HOST_DIR/python-env" "$OLD_PYENV"
-        STALE_BACKUPS+=("$OLD_PYENV")
-    else
-        mkdir -p "$HOST_DIR/python-env"
-    fi
-    cp -a "$TMP_PYENV/python-env/." "$HOST_DIR/python-env/"
-    rm -rf "$TMP_PYENV"
-    PYENV_REPLACED="yes"
-    log "python-env replaced"
-    log "NOTE: If the image's miniconda3 base version changed since install, rebuild the image too."
+# --- 3. 模型（可选）----------------------------------------------------------
+if [ -n "$MODELS_TAR" ]; then
+    log "replacing models from $MODELS_TAR"
+    BACKUP="$HOST_DIR/models.old.$(date +%Y%m%d-%H%M%S)"
+    [ -d "$HOST_DIR/models" ] && mv "$HOST_DIR/models" "$BACKUP"
+    tar -xzf "$MODELS_TAR" -C "$HOST_DIR"
+    [ -d "$HOST_DIR/models" ] || die "models tarball did not produce a models/ directory"
+    log "models replaced (old kept at $BACKUP)"
 fi
 
-# --- Best-effort cleanup of old backups --------------------------------------
-# __pycache__ files created by root inside Docker may be undeletable by the
-# current user.  Collect the ones we can't remove and tell the operator.
-for old_dir in "${STALE_BACKUPS[@]+"${STALE_BACKUPS[@]}"}"; do
-    if ! rm -rf "$old_dir" 2>/dev/null; then
-        STALE_FAILED+=("$old_dir")
-    fi
-done
-
-# CRLF guard for freshly-extracted shell scripts — same rationale as install.sh.
-if [ -d "$HOST_DIR/bishon/docker" ]; then
-    log "normalizing line endings on bishon/docker/**/*.sh"
-    find "$HOST_DIR/bishon/docker" -name '*.sh' -type f -exec sed -i 's/\r$//' {} +
-    chmod +x "$HOST_DIR/bishon/docker/"*.sh 2>/dev/null || true
-    [ -d "$HOST_DIR/bishon/docker/entrypoint_lib" ] && \
-        chmod +x "$HOST_DIR/bishon/docker/entrypoint_lib/"*.sh 2>/dev/null || true
-fi
-if [ -d "$HOST_DIR/scripts" ]; then
-    log "normalizing line endings on scripts/**/*.sh"
+# --- 4. 部署脚本（可选，负责让 host 上的副本与仓库一致）---------------------
+if [ -d "$REPO_ROOT/scripts" ]; then
+    mkdir -p "$HOST_DIR/scripts"
+    cp -a "$REPO_ROOT/scripts/." "$HOST_DIR/scripts/"
     find "$HOST_DIR/scripts" -name '*.sh' -type f -exec sed -i 's/\r$//' {} +
     chmod +x "$HOST_DIR/scripts/docker/"*.sh "$HOST_DIR/scripts/bare-metal/"*.sh "$HOST_DIR/scripts/common/"*.sh 2>/dev/null || true
+    log "scripts/ synced"
 fi
 
-# --- Node toolchain (optional, swap replace) ----------------------------------
-# --node <tar> replaces $HOST_DIR/node-env/ entirely. Unlike bishon/, node-env
-# has no runtime data to preserve, so swap (mv) is simpler and cleaner.
-NODE_REPLACED="not requested"
-if [ -n "$NODE_TAR" ]; then
-    log "upgrading node-env from $NODE_TAR"
-    TMP_NODE="$(mktemp -d -p "$HOST_DIR" .tmp.node.XXXXXX)"
-    tar -xzf "$NODE_TAR" -C "$TMP_NODE"
-    [ -d "$TMP_NODE/node-env" ] || { rm -rf "$TMP_NODE"; die "node tarball did not produce a node-env/ directory"; }
-    OLD_NODE="$HOST_DIR/node-env.old.$TS"
-    [ -d "$HOST_DIR/node-env" ] && mv "$HOST_DIR/node-env" "$OLD_NODE"
-    mv "$TMP_NODE/node-env" "$HOST_DIR/node-env"
-    rm -rf "$TMP_NODE"
-    # Best-effort cleanup of old node-env backup.
-    [ -d "$OLD_NODE" ] && rm -rf "$OLD_NODE" 2>/dev/null || true
-    log "node-env replaced"
-    NODE_REPLACED="yes"
+# --- 5. 记录新 tag（回滚点）--------------------------------------------------
+echo "$NEW_TAG" > "$HOST_DIR/.image-tag"
+
+# --- 6. 重启 -----------------------------------------------------------------
+if [ "$NO_RESTART" = true ]; then
+    log "已切换 tag，未重启（--no-restart）。手动： stop.sh && start.sh"
+else
+    bash "$SCRIPT_DIR/start.sh" --host-dir "$HOST_DIR"
 fi
 
 cat <<EOF
-[upgrade] Done. Upgraded to: $HOST_DIR
 
-What was replaced:
-   bishon/         $REPLACED_BISHON
-   models/         $REPLACED_MODELS
-   scripts/        $REPLACED_SCRIPTS
-   python-env/     $PYENV_REPLACED
-   node-env/       $NODE_REPLACED
+[upgrade] Done.
+   image:   $OLD_TAG → $NEW_TAG
+   data:    $HOST_DIR/{BISHON_DB,logs,models} 未改动（除 --models）
+   config:  .env 未改动
 
-Preserved (NEVER touched):
-   .env, BISHON_DB/, logs/, .image-tag, .accelerator, .network
-
-Next step — restart the container:
-   bash $HOST_DIR/scripts/docker/stop.sh  --host-dir $HOST_DIR
+回滚到旧镜像：
+   echo "$OLD_TAG" > $HOST_DIR/.image-tag
    bash $HOST_DIR/scripts/docker/start.sh --host-dir $HOST_DIR
-   (add --network host if LLM/Embedding services run on the same host)
+（旧镜像未删除；确认无需回滚后再 docker rmi）
 EOF
-
-# Report any stale backups that could not be deleted (root-owned __pycache__).
-if [ ${#STALE_FAILED[@]} -gt 0 ]; then
-    cat <<EOF
-
-WARNING: ${#STALE_FAILED[@]} backup dir(s) could not be deleted (root-owned files).
-Clean up with:
-  sudo rm -rf ${STALE_FAILED[*]}
-EOF
-fi

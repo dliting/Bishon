@@ -180,143 +180,77 @@ EOF
 }
 
 # ---------------------------------------------------------------------------
-# Node toolchain + frontend hot-rebuild (v2.2+)
+# 自包含镜像（C21）：代码 + Python 环境 + 前端都在镜像里，宿主只放数据
 # ---------------------------------------------------------------------------
 
-@test "launcher.sh exists in source tree" {
-    [ -f "$REPO_ROOT/docker/launcher.sh" ]
-    grep -q '^exec "\$REAL"' "$REPO_ROOT/docker/launcher.sh"
+@test "Dockerfile.app bakes code, env and frontend into the image" {
+    [ -f "$REPO_ROOT/docker/Dockerfile.app" ]
+    grep -q 'COPY --from=pydeps /opt/miniconda3 /opt/miniconda3' "$REPO_ROOT/docker/Dockerfile.app"
+    grep -q 'COPY bishon_kernel ./bishon_kernel'                 "$REPO_ROOT/docker/Dockerfile.app"
+    grep -q 'COPY --from=frontend /build/dist/bishon'            "$REPO_ROOT/docker/Dockerfile.app"
+    grep -q 'ENTRYPOINT \["/entrypoint.sh"\]'                   "$REPO_ROOT/docker/Dockerfile.app"
 }
 
-@test "Dockerfile.cuda uses /launcher.sh not /entrypoint.sh" {
-    grep -q "COPY launcher.sh /launcher.sh" "$REPO_ROOT/docker/Dockerfile.cuda"
-    grep -q 'ENTRYPOINT.*/launcher.sh' "$REPO_ROOT/docker/Dockerfile.cuda"
-    ! grep -q "COPY entrypoint.sh /entrypoint.sh" "$REPO_ROOT/docker/Dockerfile.cuda"
+@test "Dockerfile.app health probe targets /healthz" {
+    grep -q 'HEALTHCHECK' "$REPO_ROOT/docker/Dockerfile.app"
+    grep -q 'localhost:8777/healthz' "$REPO_ROOT/docker/Dockerfile.app"
 }
 
-@test "launcher.sh references bind-mounted entrypoint" {
-    grep -q "/opt/bishon-home/bishon/docker/entrypoint.sh" "$REPO_ROOT/docker/launcher.sh"
+@test "legacy image group is gone (bind-mount launcher/entrypoint)" {
+    [ ! -f "$REPO_ROOT/docker/Dockerfile.cuda" ]
+    [ ! -f "$REPO_ROOT/docker/launcher.sh" ]
+    [ ! -f "$REPO_ROOT/docker/entrypoint.sh" ]
+    [ ! -d "$REPO_ROOT/docker/entrypoint_lib" ]
 }
 
-@test "entrypoint.sh sources all 4 lib modules" {
-    grep -q 'LIB_DIR=.*entrypoint_lib'                       "$REPO_ROOT/docker/entrypoint.sh"
-    grep -q '"\$LIB_DIR/bind_python_env.sh"'                 "$REPO_ROOT/docker/entrypoint.sh"
-    grep -q '"\$LIB_DIR/redirect_runtime_dirs.sh"'           "$REPO_ROOT/docker/entrypoint.sh"
-    grep -q '"\$LIB_DIR/bind_node_env.sh"'                   "$REPO_ROOT/docker/entrypoint.sh"
-    grep -q '"\$LIB_DIR/frontend_rebuild.sh"'                "$REPO_ROOT/docker/entrypoint.sh"
+@test "entrypoint.app.sh enforces the path contract" {
+    [ -f "$REPO_ROOT/docker/entrypoint.app.sh" ]
+    grep -q 'import bishon_kernel.configs.paths' "$REPO_ROOT/docker/entrypoint.app.sh"
+    grep -q 'exec "$PY" -m uvicorn'              "$REPO_ROOT/docker/entrypoint.app.sh"
 }
 
-@test "make-release.sh accepts --skip-node flag" {
-    grep -q -- "--skip-node)" "$REPO_ROOT/scripts/docker/make-release.sh"
+@test "build-image.sh builds from repo root with Dockerfile.app" {
+    grep -q 'DOCKERFILE="$REPO_ROOT/docker/Dockerfile.app"' "$REPO_ROOT/scripts/docker/build-image.sh"
+    grep -q 'IMAGE="bishon-app:$VERSION"'                   "$REPO_ROOT/scripts/docker/build-image.sh"
+    grep -qE '^    "\$REPO_ROOT"$'                          "$REPO_ROOT/scripts/docker/build-image.sh"
 }
 
-@test "make-release.sh accepts --skip-pyenv flag" {
-    grep -q -- "--skip-pyenv)" "$REPO_ROOT/scripts/docker/make-release.sh"
+@test "make-release.sh ships image + models + deploy bundle only" {
+    grep -q 'bishon-app-image-' "$REPO_ROOT/scripts/docker/make-release.sh"
+    grep -q 'bishon-models-'    "$REPO_ROOT/scripts/docker/make-release.sh"
+    grep -q 'bishon-deploy-'    "$REPO_ROOT/scripts/docker/make-release.sh"
+    ! grep -q 'bishon-pyenv'    "$REPO_ROOT/scripts/docker/make-release.sh"
+    ! grep -q 'bishon-node'     "$REPO_ROOT/scripts/docker/make-release.sh"
 }
 
-@test "make-release.sh produces bishon-pyenv tarball" {
-    grep -qE "PYENV_TGZ=|bishon-pyenv" "$REPO_ROOT/scripts/docker/make-release.sh"
+@test "install.sh no longer takes release/pyenv tarballs" {
+    ! grep -q -- '--pyenv)'     "$REPO_ROOT/scripts/docker/install.sh"
+    ! grep -q -- '--release)'   "$REPO_ROOT/scripts/docker/install.sh"
+    grep -q -- '--image-source' "$REPO_ROOT/scripts/docker/install.sh"
+    grep -q 'image $IMAGE_TAG self-check failed' "$REPO_ROOT/scripts/docker/install.sh"
 }
 
-@test "make-release.sh main tarball excludes python-env" {
-    grep -qE "exclude.*python-env" "$REPO_ROOT/scripts/docker/make-release.sh"
+@test "install.sh records network mode for start.sh" {
+    grep -q 'echo "$NETWORK" > "$HOST_DIR/.network"' "$REPO_ROOT/scripts/docker/install.sh"
 }
 
-@test "make-release.sh main tarball excludes models dir" {
-    grep -qE "exclude.*models" "$REPO_ROOT/scripts/docker/make-release.sh"
+@test "upgrade.sh is image-swap only" {
+    grep -q -- '--image-ref)' "$REPO_ROOT/scripts/docker/upgrade.sh"
+    grep -q -- '--pull)'      "$REPO_ROOT/scripts/docker/upgrade.sh"
+    ! grep -q -- '--pyenv)'   "$REPO_ROOT/scripts/docker/upgrade.sh"
+    ! grep -q -- '--node)'    "$REPO_ROOT/scripts/docker/upgrade.sh"
 }
 
-@test "make-release.sh has step 3c (node-env staging)" {
-    grep -qE "3c\. Node|NODE_TGZ=|node-env.*bishon-node" "$REPO_ROOT/scripts/docker/make-release.sh"
+@test "start.sh mounts host-dir at /data and probes /healthz" {
+    grep -qE -- '-v "\$HOST_DIR:/data"' "$REPO_ROOT/scripts/docker/start.sh"
+    grep -q 'BISHON_HOME=/data'          "$REPO_ROOT/scripts/docker/start.sh"
+    grep -q 'localhost:8777/healthz'     "$REPO_ROOT/scripts/docker/start.sh"
 }
 
-@test "install.sh accepts --node flag" {
-    grep -q -- "--node)" "$REPO_ROOT/scripts/docker/install.sh"
-}
-
-@test "install.sh accepts --pyenv flag" {
-    grep -q -- "--pyenv)" "$REPO_ROOT/scripts/docker/install.sh"
-}
-
-@test "install.sh requires --pyenv for first-time install" {
-    grep -qE "pyenv.*required|--pyenv.*required" "$REPO_ROOT/scripts/docker/install.sh"
-}
-
-@test "upgrade.sh accepts --node flag" {
-    grep -q -- "--node)" "$REPO_ROOT/scripts/docker/upgrade.sh"
-}
-
-@test "upgrade.sh accepts --pyenv flag" {
-    grep -q -- "--pyenv)" "$REPO_ROOT/scripts/docker/upgrade.sh"
-}
-
-@test "frontend_needs_rebuild returns 0 (true) when dist missing" {
-    tmp="$(mktemp -d)"
-    mkdir -p "$tmp/src"
-    echo "x" > "$tmp/src/x.vue"
-    DATA_ROOT="$tmp"
-    FRONTEND_SRC_DIR="$tmp/src"
-    FRONTEND_ROOT="$tmp"
-    DIST_INDEX="$tmp/dist/index.html"
-    # frontend_rebuild.sh references log() / die() — provide minimal stubs.
-    log() { :; }
-    die() { return 1; }
-    source "$REPO_ROOT/docker/entrypoint_lib/frontend_rebuild.sh"
-    run frontend_needs_rebuild
-    [ "$status" -eq 0 ]
-    rm -rf "$tmp"
-}
-
-@test "frontend_needs_rebuild returns 1 (false) when dist newer than source" {
-    tmp="$(mktemp -d)"
-    mkdir -p "$tmp/src" "$tmp/dist"
-    echo "x" > "$tmp/src/x.vue"
-    touch -d "1 hour ago" "$tmp/src/x.vue"
-    echo "y" > "$tmp/dist/index.html"
-    DATA_ROOT="$tmp"
-    FRONTEND_SRC_DIR="$tmp/src"
-    FRONTEND_ROOT="$tmp"
-    DIST_INDEX="$tmp/dist/index.html"
-    log() { :; }
-    die() { return 1; }
-    source "$REPO_ROOT/docker/entrypoint_lib/frontend_rebuild.sh"
-    run frontend_needs_rebuild
-    [ "$status" -eq 1 ]
-    rm -rf "$tmp"
-}
-
-@test "frontend_needs_rebuild returns 0 (true) when source newer than dist" {
-    tmp="$(mktemp -d)"
-    mkdir -p "$tmp/src" "$tmp/dist"
-    echo "old" > "$tmp/dist/index.html"
-    touch -d "1 hour ago" "$tmp/dist/index.html"
-    echo "newer" > "$tmp/src/Chat.vue"   # mtime = now > dist
-    DATA_ROOT="$tmp"
-    FRONTEND_SRC_DIR="$tmp/src"
-    FRONTEND_ROOT="$tmp"
-    DIST_INDEX="$tmp/dist/index.html"
-    log() { :; }
-    die() { return 1; }
-    source "$REPO_ROOT/docker/entrypoint_lib/frontend_rebuild.sh"
-    run frontend_needs_rebuild
-    [ "$status" -eq 0 ]
-    rm -rf "$tmp"
-}
-
-@test "frontend_needs_rebuild returns 1 (false) when src dir missing entirely" {
-    tmp="$(mktemp -d)"
-    mkdir -p "$tmp/dist"
-    echo "y" > "$tmp/dist/index.html"
-    DATA_ROOT="$tmp"
-    FRONTEND_SRC_DIR="$tmp/does-not-exist"   # find will produce nothing
-    FRONTEND_ROOT="$tmp"
-    DIST_INDEX="$tmp/dist/index.html"
-    log() { :; }
-    die() { return 1; }
-    source "$REPO_ROOT/docker/entrypoint_lib/frontend_rebuild.sh"
-    run frontend_needs_rebuild
-    [ "$status" -eq 1 ]   # WARN path: no src files → assume dist current
-    rm -rf "$tmp"
+@test "deploy.sh passes image/models/network, not release/pyenv" {
+    ! grep -q 'INSTALL_ARGS=.*--release' "$REPO_ROOT/deploy.sh"
+    ! grep -q 'INSTALL_ARGS+.*--pyenv'   "$REPO_ROOT/deploy.sh"
+    grep -q 'INSTALL_ARGS+=(--network "$NETWORK")' "$REPO_ROOT/deploy.sh"
 }
 
 # ---------------------------------------------------------------------------

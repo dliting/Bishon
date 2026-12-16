@@ -160,6 +160,31 @@ pkill -f "uvicorn bishon_kernel"
 
 ## 日常开发循环
 
+### 在哪跑：裸机还是容器
+
+日常改逻辑用裸机（热重载、秒级反馈），上线前再打成镜像。只有改动触到下面四类
+差异时，才必须过一遍镜像验证：
+
+| 差异点 | 裸机 | 镜像 |
+|---|---|---|
+| Python 环境 | `envs/bishon`，可被就地 `pip install` 改动 | 镜像内独立副本，只由 `requirements*.txt` 生成 |
+| GPU | 直接用宿主驱动 | `nvidia-container-runtime` 注入；WSL 下还要挂 `/usr/lib/wsl` |
+| 路径 | 默认 `$HOME` 下一套 | 强制 `BISHON_HOME=/data`，模型卷为空即拒绝启动 |
+| 前端产物 | 本地 `npm run build` | Dockerfile 内 node:22 构建 |
+
+由此得到一条纪律：**裸机环境只能由 requirements 生成**。临时 `pip install` 了
+某个包，必须立刻写进 `requirements*.txt`——否则本地跑得好好的，进镜像就是
+ImportError，这是这类项目最常见的上线事故。随时可以核对两边是否一致：
+
+```bash
+BISHON_PY=/opt/miniconda3/envs/bishon/bin/python \
+  bash scripts/common/install-requirements.sh --gpu --verify-only
+```
+
+**改了不用构建镜像**：后端逻辑、prompt、前端源码（本地 `npm run build` 即可）。
+**必须构建镜像验证**：依赖清单、entrypoint、路径契约、GPU / 显存相关设置、
+部署脚本。
+
 ### 编辑代码
 
 源码在 `/opt/Bishon/V2/`（ext4）。三种编辑方式：

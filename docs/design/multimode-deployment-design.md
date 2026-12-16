@@ -398,7 +398,18 @@ initContainers:
 
 改完后 `upgrade.sh` 演化为 `docker build && kubectl set image`，`deploy.sh` 的职责自然迁移到 Kustomize/Helm。
 
-**旧镜像组的删除顺序**（不是先删后建）：
+**旧镜像组已全部删除**（本轮完成；删除与「发布链切到新镜像」同一次提交，避免中间态两边都跑不起来）：
+
+| 已删 | 原使用者 | 现状 |
+|---|---|---|
+| `docker/Dockerfile.cuda` | `build-image.sh` 按 `Dockerfile.$ACC` 选型 | 删除；`build-image.sh` 固定 `-f docker/Dockerfile.app`，上下文改为仓库根 |
+| `docker/launcher.sh` | `Dockerfile.cuda` 的 `ENTRYPOINT` | 删除；`entrypoint.app.sh` 校验路径契约后直接 `exec uvicorn` |
+| `docker/entrypoint.sh` + `docker/entrypoint_lib/` | `launcher.sh` 的 exec 目标、`frontend_rebuild.sh` | 删除；镜像自带 python-env 与前端产物，热重构路径随之取消 |
+| `make-release` / `install` / `upgrade` 的 pyenv-tar 分支 | `deploy.sh` docker 模式 | 删除；升级语义变为"换镜像 tar"，`deploy.sh` 只传 `--image` / `--models` |
+
+bats 断言已整块替换为负断言（确认旧产物、旧参数不再出现），33 项全绿。
+
+原始删除顺序（留档，供理解为何要同批提交）：
 
 | 待删 | 谁还在用 | 删除前置条件 |
 |---|---|---|
@@ -555,7 +566,7 @@ kubelet                  kube-proxy                container
 | C9 overall 三态 | 部分落地 | `/api/health` 在监控未初始化时返回 `503 initializing`（原来会抛 `AttributeError`，且呈现为 200 ok）；`status_store` 的 `unknown` 归类仍未改 |
 | C4 drain 端点 | 未做 | 与 C5 生命周期一起做才有意义 |
 | C5 生命周期 | 未做 | 仍是 `lifespan` + `executor.shutdown(wait=True)` |
-| C21 代码进镜像 | 部分落地 | `docker/Dockerfile.app`、`docker/entrypoint.app.sh`、`.dockerignore`（草案，未构建验证） |
+| C21 代码进镜像 | **已落地（实测）** | 自包含镜像 `bishon-app:2.2.0`：13.4 GB / 全量构建约 25 分钟 / 缓存命中约 40 秒。冒烟：`/healthz` 200、`/readyz` `ready`、`/api/health` 200、`/bishon/` 200、`torch.cuda.is_available()=True`、真实问答 `code=200` 41.8 s。构建期无驱动 → `verify_env.py` 对 paddle 降级为分布名 + `.so` 存在性校验 |
 | C19/C20 K8s 清单 | 未做 | 按维护者要求留作本机练习，不在本次改造内实施 |
 
 验收基线（已实测）：全新 venv 从 `requirements*.txt` 装 GPU 形态 → `302 unit passed`；

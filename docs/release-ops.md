@@ -9,16 +9,12 @@
 ```
 dist/
 └── release-<ver>/
-    ├── bishon-release-<ver>.tar.gz       # 源码 + 脚本 (~2 MB)
-    ├── bishon-release-<ver>.tar.gz.sha256
-    ├── bishon-pyenv-<ver>.tar.gz         # Python conda 环境 (~7 GB)
-    ├── bishon-pyenv-<ver>.tar.gz.sha256
-    ├── bishon-models-<ver>.tar.gz        # 模型权重 (~1 GB)
+    ├── bishon-app-image-<ver>.tar        # 自包含镜像：代码 + Python 环境 + 前端 (~6 GB)
+    ├── bishon-app-image-<ver>.tar.sha256
+    ├── bishon-models-<ver>.tar.gz        # 模型权重 + tiktoken 离线缓存 (~1 GB)
     ├── bishon-models-<ver>.tar.gz.sha256
-    ├── bishon-node-<ver>.tar.gz          # Node.js + 前端依赖 (~160 MB, 可选)
-    ├── bishon-node-<ver>.tar.gz.sha256
-    ├── bishon-cuda-image-<ver>.tar       # Docker 镜像 (~4 GB)
-    ├── deploy.sh                         # 部署入口
+    ├── bishon-deploy-<ver>.tar.gz        # deploy.sh + scripts/ + .env.example
+    ├── bishon-deploy-<ver>.tar.gz.sha256
     ├── VERSION                           # 版本号
     └── README.md                         # 文件清单 + 快速指引
 ```
@@ -29,29 +25,28 @@ dist/
 
 ```
 /opt/bishon-release/
-├── 2.2.0/                               ← 旧版本保留
-│   ├── bishon-release-2.2.0.tar.gz
-│   ├── bishon-pyenv-2.2.0.tar.gz
+├── 2.2.0/                               ← 旧版本保留（回滚用）
+│   ├── bishon-app-image-2.2.0.tar
 │   ├── bishon-models-2.2.0.tar.gz
 │   └── ...
 └── 2.2.1/                               ← 新版本
-    ├── bishon-release-2.2.1.tar.gz
+    ├── bishon-app-image-2.2.1.tar
     └── ...
 ```
 
-**保留策略**：按版本号子目录组织，不覆盖旧版本。旧版本可用于回滚。
+**保留策略**：按版本号子目录组织，不覆盖旧版本。旧版本的镜像 tar 就是回滚依据。
 
 ## 制作发布包
 
 ```bash
-# 完整发布（首次或 Python 依赖变更时）
+# 完整发布：构建镜像 + 导出 tar + 打包模型 + 打部署包
 bash scripts/docker/make-release.sh
 
-# 仅源码更新（代码/前端变更，Python 依赖不变）
-bash scripts/docker/make-release.sh --skip-pyenv --skip-models --skip-image
+# 复用已构建好的镜像（不重新 build）
+bash scripts/docker/make-release.sh --skip-build --image bishon-app:2.2.1
 
-# 仅 Python 依赖更新
-bash scripts/docker/make-release.sh --skip-models --skip-image
+# 只更新部署脚本（模型与镜像都不变）
+bash scripts/docker/make-release.sh --skip-image --skip-models
 ```
 
 产出在 `dist/release-<ver>/`，按 `VERSION` 文件中的版本号命名。
@@ -59,20 +54,16 @@ bash scripts/docker/make-release.sh --skip-models --skip-image
 ## 传输到目标机器
 
 ```bash
-# 传输整个版本目录（首次部署）
+# 首次部署：整个版本目录（镜像 tar 约 6G，模型约 1G）
 scp -r dist/release-<ver>/ ubuntu@<target>:/opt/bishon-release/<ver>/
 
-# 仅传输源码包（增量升级，Python 依赖不变）
-scp dist/release-<ver>/bishon-release-<ver>.tar.gz \
-    ubuntu@<target>:/opt/bishon-release/<ver>/
-
-# 传输源码 + pyenv（Python 依赖变更）
-scp dist/release-<ver>/bishon-release-<ver>.tar.gz \
-    dist/release-<ver>/bishon-pyenv-<ver>.tar.gz \
+# 只换代码（镜像 tar + deploy 包，模型复用旧版本）
+scp dist/release-<ver>/bishon-app-image-<ver>.tar \
+    dist/release-<ver>/bishon-deploy-<ver>.tar.gz \
     ubuntu@<target>:/opt/bishon-release/<ver>/
 ```
 
-**禁止覆盖已有发布包**：目标机器上 `/opt/bishon-release/<ver>/` 如果已存在，不要用 `scp` 直接覆盖。应使用新版本号子目录。
+**禁止覆盖已有发布包**：目标机器上 `/opt/bishon-release/<ver>/` 已存在时，用新的版本号子目录，不要 `scp` 覆盖。
 
 ## 部署操作
 
@@ -83,60 +74,43 @@ cd /opt/bishon-release/<ver>/
 bash deploy.sh --non-interactive \
   --mode docker-offline \
   --host-dir /opt/bishon-home \
-  --release bishon-release-<ver>.tar.gz \
-  --pyenv bishon-pyenv-<ver>.tar.gz \
-  --image bishon-cuda-image-<ver>.tar \
+  --image  bishon-app-image-<ver>.tar \
   --models bishon-models-<ver>.tar.gz
 ```
 
-### 增量升级（仅代码变更）
+### 增量升级（换镜像 = 换代码）
+
+代码与 Python 环境都在镜像里，所以"升级"就是换镜像：
 
 ```bash
 bash /opt/bishon-home/scripts/docker/upgrade.sh \
   --host-dir /opt/bishon-home \
-  --release /opt/bishon-release/<new-ver>/bishon-release-<new-ver>.tar.gz
-
-bash /opt/bishon-home/scripts/docker/stop.sh --host-dir /opt/bishon-home
-bash /opt/bishon-home/scripts/docker/start.sh --host-dir /opt/bishon-home [--network host]
+  --image /opt/bishon-release/<new-ver>/bishon-app-image-<new-ver>.tar
 ```
 
-### 增量升级（Python 依赖变更）
+需要同时换模型：
 
 ```bash
 bash /opt/bishon-home/scripts/docker/upgrade.sh \
   --host-dir /opt/bishon-home \
-  --release /opt/bishon-release/<new-ver>/bishon-release-<new-ver>.tar.gz \
-  --pyenv /opt/bishon-release/<new-ver>/bishon-pyenv-<new-ver>.tar.gz
-
-bash /opt/bishon-home/scripts/docker/stop.sh --host-dir /opt/bishon-home
-bash /opt/bishon-home/scripts/docker/start.sh --host-dir /opt/bishon-home [--network host]
+  --image  /opt/bishon-release/<new-ver>/bishon-app-image-<new-ver>.tar \
+  --models /opt/bishon-release/<new-ver>/bishon-models-<new-ver>.tar.gz
 ```
 
-### 升级 Node 工具链
-
-```bash
-bash /opt/bishon-home/scripts/docker/upgrade.sh \
-  --host-dir /opt/bishon-home \
-  --release /opt/bishon-release/<new-ver>/bishon-release-<new-ver>.tar.gz \
-  --node /opt/bishon-release/<new-ver>/bishon-node-<new-ver>.tar.gz
-```
+upgrade.sh 结尾自动 stop + start；只切镜像不重启时加 `--no-restart`。
+`.env`、`BISHON_DB/`、`logs/` 一律不动。
 
 ## 回滚
 
-如果新版本有问题，可从旧版本目录重新安装：
+旧镜像默认保留，回滚就是把 `.image-tag` 写回旧 tag：
 
 ```bash
-# 停止当前容器
-bash /opt/bishon-home/scripts/docker/stop.sh --host-dir /opt/bishon-home
-
-# 用旧版本重新 upgrade（overlay 方式，保留 .env 和 BISHON_DB）
-bash /opt/bishon-home/scripts/docker/upgrade.sh \
-  --host-dir /opt/bishon-home \
-  --release /opt/bishon-release/<old-ver>/bishon-release-<old-ver>.tar.gz \
-  --pyenv /opt/bishon-release/<old-ver>/bishon-pyenv-<old-ver>.tar.gz
-
-bash /opt/bishon-home/scripts/docker/start.sh --host-dir /opt/bishon-home [--network host]
+echo "bishon-app:<old-ver>" > /opt/bishon-home/.image-tag
+bash /opt/bishon-home/scripts/docker/stop.sh  --host-dir /opt/bishon-home
+bash /opt/bishon-home/scripts/docker/start.sh --host-dir /opt/bishon-home
 ```
+
+数据目录与配置从不被 upgrade 触碰，因此回滚不丢数据。
 
 ## 校验文件完整性
 

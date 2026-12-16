@@ -1,471 +1,295 @@
 # Bishon V2 部署指南
 
-本文档说明 Bishon V2 的部署流程。**推荐入口是 `deploy.sh` 向导**，覆盖三种场景：
+Bishon 支持三种部署形态，同一份代码、同一套配置契约：
 
-| 模式 | 适合 | 网络需求 |
-|---|---|---|
-| `docker-online` | 在线用户，最简（推荐） | 拉镜像 ~3 GB |
-| `docker-offline` | 内网部署 | 无（已有镜像 tar） |
-| `bare-metal` | 直接 uvicorn，不用 Docker | 无（本地 env + models） |
+| 形态 | 代码位置 | 环境 | 适合 |
+|---|---|---|---|
+| 裸金属 | 仓库目录 / `--source-dir` | 宿主 conda/venv | 开发、单机调试 |
+| Docker | **镜像内** | 镜像内 conda | 单机交付、内网 |
+| Kubernetes | **镜像内** | 镜像内 conda | 多实例、编排（清单由使用方维护） |
+
+应用不感知部署形态，只认三个契约：**路径**（`BISHON_HOME`）、**配置**（环境变量优先，`.env` 补缺）、**信号**（SIGTERM → draining → 退出）。设计见 [design/multimode-deployment-design.md](design/multimode-deployment-design.md)。
+
+本文档讲 Docker 形态的实际操作；裸金属见 `scripts/bare-metal/`，K8s 清单不在仓库内。
 
 ## 快速开始
 
-```bash
-# 在 WSL2 Ubuntu 22.04 终端
-cd /opt/Bishon/V2/dev
-bash scripts/docker/deploy.sh
-```
-
-向导会按场景逐项询问：
-1. 部署模式（docker-online / docker-offline / bare-metal）
-2. host-dir 或源码目录路径
-3. 镜像源（ghcr.io / 阿里云 / 本地 tar）
-4. 模型源（在线下载 / 本地 tarball / 跳过）
-5. 确认部署
-
-**部署机只需 `--host-dir` 一个参数**（其他从相对路径自动找）。已有镜像/模型会自动跳过下载。配置存到 `<host-dir>/deploy.conf`，下次向导自动读取作为默认值。
-
-### 非交互模式（CI / 批量部署）
+### 交互式（推荐首次部署）
 
 ```bash
-bash scripts/docker/deploy.sh \
-    --non-interactive --mode docker-online \
-    --host-dir /var/lib/bishon \
-    --release bishon-release-2.1.0.tar.gz \
-    --registry aliyun --models-source skip
+# 部署机：解出部署脚本
+tar -xzf bishon-deploy-<ver>.tar.gz -C /opt/bishon-deploy/deploy
+cd /opt/bishon-deploy/deploy
+bash deploy.sh
 ```
 
-`--dry-run` 跑完所有交互只打印计划不执行。
+向导依次问：模式 → host-dir → 镜像来源 → 模型来源。
 
-### Windows 用户
-
-Bishon V2 在原生 Windows 上不保证依赖完整（paddlepaddle-gpu Windows wheel 不全）。**推荐 WSL2 + Ubuntu 22.04**：
-
-```powershell
-wsl --install -d Ubuntu-22.04
-# WSL 内：
-cd /mnt/i/Bishon/V2/dev
-bash scripts/docker/deploy.sh
-```
-
-向导检测到原生 Windows 会提示打开 WSL。`--native-windows` 强制继续（后果自负）。
-
----
-
-## 老脚本（高级 / 可编程入口）
-
-向导内部调以下原子脚本，也可直接使用：
-
-### 镜像分发（在线用户跳过 make-release + 手动拷贝）
+### 非交互式（CI / 批量）
 
 ```bash
-# 推到 ghcr.io + 阿里云（首次需要 docker login）
-bash scripts/docker/publish-image.sh
-
-# 部署机直接 pull（不需要 make-release 镜像 tar）
-bash scripts/docker/install.sh \
-    --host-dir /var/lib/bishon \
-    --release bishon-release-2.1.0.tar.gz \
-    --pull --registry aliyun
+bash deploy.sh --non-interactive \
+  --mode docker-offline \
+  --host-dir /opt/bishon-home \
+  --image  bishon-app-image-2.2.0.tar \
+  --models bishon-models-2.2.0.tar.gz
 ```
 
-### 离线打包（开发机）
+在线拉镜像（跳过 tar 包）：
 
 ```bash
-# --version 默认读 VERSION 文件
-bash scripts/docker/build-image.sh                # 构建 bishon-cuda 镜像
-bash scripts/docker/make-release.sh                # 打源码 + pyenv + models + 镜像 tar
-ls dist/
-#   bishon-release-<ver>.tar.gz       (源码 + 脚本, ~2 MB)
-#   bishon-pyenv-<ver>.tar.gz         (conda env, ~7 GB)
-#   bishon-models-<ver>.tar.gz        (模型权重, ~1 GB)
-#   bishon-cuda-image-<ver>.tar       (镜像, ~4 GB)
-#   *.sha256
+bash deploy.sh --non-interactive \
+  --mode docker-online --registry aliyun \
+  --host-dir /opt/bishon-home \
+  --models bishon-models-2.2.0.tar.gz
 ```
 
-### 详细老脚本说明
+## 部署后的目录（host-dir）
 
-[老脚本（保留供高级用法参考）](#) — 见下方章节。
-
-
-开发环境搭建（WSL ext4 + 模型符号链接等）见 [`dev-environment.md`](./dev-environment.md)。
-
-## 快速参考
-
-| 操作 | Docker 离线 | Docker 在线 | Bare-metal |
-|---|---|---|---|
-| **部署** | `deploy.sh` → docker-offline | `deploy.sh` → docker-online | `deploy.sh` → bare-metal |
-| **启动** | `<dir>/scripts/docker/start.sh --host-dir <dir>` | 同左 | `start-bare-metal.sh` |
-| **停止** | `<dir>/scripts/docker/stop.sh --host-dir <dir>` | 同左 | `stop-bare-metal.sh` |
-| **升级** | `<dir>/scripts/docker/upgrade.sh --host-dir <dir> --release <tar>` | 同左 | `git pull && bash scripts/common/install-requirements.sh --cpu` |
-| **升级 Node** | `<dir>/scripts/docker/upgrade.sh --host-dir <dir> --node <tar>` | 同左 | n/a |
-| **卸载** | `<dir>/scripts/docker/uninstall.sh --host-dir <dir>` | 同左 | `rm -rf <dir>` |
-| **日志** | `tail -f <dir>/logs/debug_logs/debug.log` | 同左 | `tail -f logs/debug_logs/debug.log` |
-
-## 目录
-
-- [设计概览](#设计概览)
-- [前置条件](#前置条件)
-- [开发机：构建镜像](#开发机构建镜像)
-- [开发机：制作离线发布包](#开发机制作离线发布包)
-- [部署机：首次安装](#部署机首次安装)
-- [部署机：启动与健康检查](#部署机启动与健康检查)
-- [部署机：升级（publish）](#部署机升级publish)
-- [部署机：卸载](#部署机卸载)
-- [避坑指南对照表](#避坑指南对照表)
-- [常见排障](#常见排障)
-
-## 设计概览
-
-**镜像与发布包分离**，两者都可以离线分发：
-
-| 交付物 | 大小 | 内容 |
-|---|---|---|
-| `bishon-cuda:<version>` 镜像 | ~4 GiB | CUDA 12.6 runtime + Ubuntu 22.04 + 系统库 + 时区 + miniconda3 base（**无 envs**） |
-| `bishon-cuda-image-<version>.tar` | ~4 GiB | `docker save` 产出的镜像 tar |
-| `bishon-release-<version>.tar.gz` | ~2 MiB | `bishon/` 源码 + `scripts/` + `.env.example`（不含 python-env、models） |
-| `bishon-pyenv-<version>.tar.gz` | ~5–7 GiB | `python-env/` conda 环境（独立 tarball，首次安装必需） |
-
-**目录布局**（部署机）：
+整个 host-dir 挂到容器 `/data`（`BISHON_HOME`），容器重建不丢数据：
 
 ```
-<host-dir>/                          ← 由 -v 挂载到容器 /opt/bishon-home
-├── python-env/                      ← 从 WSL envs/bishon 拷贝（可被 publish 升级）
-├── bishon/                          ← 应用源码（可被 publish 升级）
-├── models/                          ← 模型权重（可被 publish 升级）
-├── BISHON_DB/                       ← 运行时数据（永不被覆盖）
-│   ├── metadata.db                  ← SQLite (WAL 模式)
-│   ├── faiss/                       ← 向量索引
-│   └── content/                     ← 上传的原始文件
-├── logs/                            ← 运行时日志（永不被覆盖）
-│   ├── debug_logs/
-│   └── qa_logs/
-├── scripts/                         ← install/publish/start/stop/uninstall
-├── .env                             ← 用户配置（永不被覆盖）
-├── .image-tag                       ← 已安装的镜像 tag
-└── .accelerator                     ← cuda / ascend
+/opt/bishon-home/
+├── BISHON_DB/          SQLite + FAISS + 上传文件（→ /data/BISHON_DB）
+│   ├── bishon.db
+│   ├── faiss/
+│   └── content/
+├── logs/               debug_logs/ + qa_logs/（→ /data/logs）
+├── models/             模型权重（→ /data/models，必须非空）
+├── .env                配置（--env-file 传入）
+├── .image-tag          当前镜像 tag（回滚就是改这一行）
+├── .accelerator        cuda
+├── .network            bridge / host
+└── scripts/            部署脚本副本
 ```
 
-容器入口（`docker/entrypoint.sh`）做三件事：
-1. 校验 `<host-dir>` 关键内容存在；
-2. 创建软链接 `/opt/miniconda3/envs/bishon → /opt/bishon-home/python-env`，让 env 里硬编码的绝对路径在容器内仍能解析；
-3. `cd /opt/bishon-home/bishon && exec python -m uvicorn ...`。
-
-**`.env` 路径桥接**：`bishon_kernel/configs/model_config.py:13` 通过 `load_dotenv(root_path/.env)` 加载配置，`root_path` 推导为容器内 `/opt/bishon-home/bishon/`。但 `.env` 放在更上层（`/opt/bishon-home/.env`），原因：`bishon/` 会被 publish 替换，`.env` 放其内部有覆盖风险。桥接方式：`start.sh` 用 `docker run --env-file <host-dir>/.env` 把变量注入容器进程环境；`load_dotenv` 找不到 `bishon/.env` 时静默返回，不覆盖已注入的环境变量（python-dotenv 默认行为）。
-
-**BISHON_DB / logs 路径重定向**（关键）：`model_config.py` / `faiss_client.py` / `custom_log.py` 都通过 `root_path` 拼接路径，所以 SQLite 元数据 (`BISHON_DB/metadata.db`)、FAISS 索引 (`BISHON_DB/faiss/`)、上传内容 (`BISHON_DB/content/`)、日志 (`logs/{debug,qa}_logs/`) 默认都落在 `root_path/` 即源码目录里。如果不重定向，部署侧会出两个问题：
-
-1. **upgrade 升级时数据被覆盖**：旧版 `upgrade.sh` 原子替换 `bishon/`，源码目录里的 BISHON_DB 会被一起抹掉。新版改为 overlay 方式（`cp -a` 覆盖），保留运行时数据。
-2. **WSL 测试场景触发避坑指南 #2**：若宿主侧 `bishon/` 路径在 NTFS 上（如 `/mnt/i/...` 经 9p/drvfs），SQLite WAL 会因 mmap/shm 不支持而 I/O 错误。
-
-`entrypoint.sh` 在启动 uvicorn 之前，对 `bishon/BISHON_DB` 与 `bishon/logs` 创建符号链接到 `/opt/bishon-home/BISHON_DB` 与 `/opt/bishon-home/logs`（与源码目录同级）。这样：
-
-- 应用代码读 `root_path/BISHON_DB/metadata.db` → 实际落盘 `/opt/bishon-home/BISHON_DB/metadata.db`（持久化、publish-safe、ext4）；
-- 第一次启动自动创建符号链接；**upgrade 升级用 overlay 方式（`cp -a` 覆盖），符号链接会被保留**——因为 tarball 中不含 BISHON_DB/logs 目录，`cp -a` 不会覆盖已有的符号链接；
-- 若源码目录里已存在非空的真实 BISHON_DB/logs（异常情况），entrypoint 拒绝启动并提示迁移，避免数据丢失。
-
-## 前置条件
-
-### 开发机（构建镜像 + 制作发布包）
-
-- **WSL2 Ubuntu 22.04**（必须 22.04，与镜像 base 一致，否则 env 内 `.so` 文件 glibc 不匹配）。
-- **conda 环境 `bishon`** 已创建并安装全部依赖（`bash scripts/common/install-requirements.sh --cpu`）。
-- **Docker Desktop with WSL2 integration** 或 **Docker Engine in WSL**，`docker` 命令在 WSL 内可用。
-- 仓库已 clone，前端已构建并拷贝：
-  ```bash
-  cd front_end && npm ci && npm run build && cd ..
-  cp -r front_end/dist bishon_kernel/bishon_server/
-  ```
-  （运行时挂载点为 `bishon_kernel/bishon_server/dist/bishon/`，不是 `front_end/dist/`。）
-- 模型已下载到 `models/`（`Qwen3-Reranker-0.6B/` 与 `paddleocr_models/`）。
-
-### 部署机（安装运行）
-
-- **Linux x86_64**，内核版本与 Ubuntu 22.04 兼容即可。
-- **Docker** + **NVIDIA Container Toolkit**（仅 CUDA 镜像需要；验证：`docker run --rm --gpus all nvidia/cuda:12.6.3-runtime-ubuntu22.04 nvidia-smi`）。
-- **`curl`**（启动脚本的健康检查需要）。
-- **ext4（或非 9p/drvfs）文件系统**挂载点 — 见 [避坑指南 #2](#避坑指南对照表)。
-- **模型文件**（部署机不需要直接下载，但开发机制作发布包时需要）：
-  - 在线获取：开发机跑 `bash scripts/common/download-models.sh`（默认从 `hf-mirror.com` 国内镜像）
-  - 离线获取：用 `--offline <bishon-models-*.tar.gz>` 从已有 tarball 解压
-  - 内网无外网：把 `models/` 整目录通过 scp / USB 拷过来即可（gitignored，不入库）
+代码不在 host-dir 里——它在镜像里。备份这个目录就是备份全部业务数据与配置。
 
 ## 开发机：构建镜像
 
 ```bash
-bash scripts/docker/build-image.sh --version 2.1.0
+bash scripts/docker/build-image.sh                 # 默认读 VERSION
+bash scripts/docker/build-image.sh --version 2.2.1
 ```
 
-输出：本地镜像 `bishon-cuda:2.1.0`。本步骤联网（apt 安装系统库 + 下载 miniconda）。
+产物：`bishon-app:<ver>` + `bishon-app:latest`。
 
-**镜像层验证**（可选，建议第一次构建后跑）：
+实测（RTX 3080 Laptop 16G / WSL2 / 缓存全空）：**13.4 GB，约 25 分钟**。耗时分布：pydeps 层约 18 分钟
+（torch 843 MB + paddle 2 GB + cudnn 707 MB），`npm ci` + build 约 2 分钟，runtime 层 COPY 9.9 GB conda 环境约 4 分钟。
+缓存命中后只改代码时约 40 秒。
 
-```bash
-IMG=bishon-cuda:2.1.0
-docker run --rm "$IMG" date                                   # 应为 CST
-docker run --rm "$IMG" /opt/miniconda3/bin/conda --version    # conda 可用
-docker run --rm "$IMG" ls /opt/miniconda3/envs                # 应为空
-docker run --rm "$IMG" ls /etc/localtime                      # 应为软链接到 Asia/Shanghai
-```
+镜像自包含，四个阶段：
+
+| 阶段 | 内容 |
+|---|---|
+| `base` | `nvidia/cuda:12.6.3-runtime-ubuntu22.04` + torch/paddle/OCR 所需系统库 + 中文字体 |
+| `pydeps` | miniconda + Python 3.11 env + `install-requirements.sh --gpu`（体积主要在这里） |
+| `frontend` | `npm ci && npm run build`，产出 `dist/bishon` |
+| `runtime` | 代码 + env + 前端产物 + `/entrypoint.sh`，`ENV BISHON_HOME=/data` |
+
+体积构成与瘦身方向（13.4 GB 偏大，按收益排序）：
+
+| 来源 | 约 | 可做 |
+|---|---|---|
+| conda 环境（torch / paddle / faiss 及依赖） | 9.9 GB | 去掉 conda 壳，改 venv/uv 只留 `site-packages`，省 1.5–2 GB |
+| paddle 全家桶（含训练、测试期依赖） | ~2 GB | 只留推理所需，OCR 换 PP-OCR 推理包 |
+| 14 个 nvidia CUDA 运行时库 | ~2.5 GB | 与 `nvidia/cuda` base 已带部分去重 |
+| 前端产物 + 代码 | ~60 MB | — |
+
+构建期不联网的限制：apt 走阿里云、pip 走清华源、npm 走 npmmirror、miniconda 走清华镜像，都可用 `--build-arg` 覆盖。完全离线构建需要把 miniconda 安装包和 wheel 缓存塞进构建上下文（未实现）。
 
 ## 开发机：制作离线发布包
 
-### 一次性：瘦身边 bishon conda env
-
-首次制作发布包前建议瘦身，可减少 1–2 GiB 体积：
-
 ```bash
-# 清缓存包
-conda clean -afy
-# 清 pip 缓存（缓存不在 env 内，但顺手做）
-pip cache purge
-# 查看历史 revisions，决定是否回滚某些实验性安装
-conda list --revisions
+bash scripts/docker/make-release.sh                # 默认读 VERSION，镜像不存在会自动构建
+bash scripts/docker/make-release.sh --skip-build --image bishon-app:2.2.0
 ```
 
-如发现明确无用的实验包（例如安装时为调试 torch 版本而装的旧 wheel），用 `pip uninstall <pkg>` 移除。**移除前与项目维护者确认；移除后必须重新跑 `bash run_all_tests.sh` 全绿再打包**，避免误删依赖。
+产物（`dist/release-<ver>/`）：
 
-### 发布内容清单：`release/MANIFEST`
-
-发布 tarball 里 `bishon/` 子目录的精确内容由仓库根的 [`release/MANIFEST`](../release/MANIFEST) 决定。该文件是纯文本，每行一个相对仓库根的路径，注释以 `#` 开头。这是显式 opt-in：**不在 MANIFEST 里的路径不会进入发布包**。
-
-`make-release.sh` 对每个 manifest 条目应用通用排除（`__pycache__`、`*.pyc`、`node_modules`、`front_end/dist`、`.git` 等），不需要在 MANIFEST 里重复声明。注意 `bishon_kernel/bishon_server/dist/` 是**保留**的（运行时挂载需要），不受 `front_end/dist` 这条排除影响。
-
-新增要发布的路径时：编辑 `release/MANIFEST` 加一行即可。`release/README.md` 有更详细的格式说明。
-
-### 制作发布包
-
-```bash
-bash scripts/docker/make-release.sh --version 2.1.0
-```
-
-`make-release.sh` 内置前置校验，任一失败即退出，不会产出残缺包：
-
-| 校验项 | 失败原因 |
+| 文件 | 说明 |
 |---|---|
-| `bishon` conda env 存在 | WSL 中未创建 env |
-| WSL Ubuntu = 22.04 | env `.so` 文件 glibc 不匹配 |
-| 关键 Python 包可 import（fastapi/uvicorn/torch/faiss/paddle/transformers/langchain） | env 残缺 |
-| `bishon_kernel/bishon_server/dist/bishon/index.html` 存在 | 前端未构建/未拷贝 |
-| `bishon-cuda:<version>` 镜像存在 | 未跑 build-image.sh |
+| `bishon-app-image-<ver>.tar` | `docker save` 镜像（含代码 + 环境 + 前端） |
+| `bishon-models-<ver>.tar.gz` | 模型权重 + tiktoken 离线缓存 |
+| `bishon-deploy-<ver>.tar.gz` | deploy.sh + scripts/ + `.env.example` + README |
+| `*.sha256` | 校验和 |
 
-产物在 `dist/`：
-
-```
-dist/
-├── bishon-release-2.1.0.tar.gz     # 发布包（源码 + 脚本）
-├── bishon-pyenv-2.1.0.tar.gz      # Python conda 环境（独立 tarball）
-└── bishon-cuda-image-2.1.0.tar     # docker save 产出的镜像 tar
-```
-
-把这两个文件复制到部署机（U 盘、内网 scp、共享盘均可）。
+不再有源码包与 python-env 包——两者都在镜像里。
 
 ## 部署机：首次安装
 
 ```bash
-bash install.sh \
-    --host-dir /var/lib/bishon \
-    --release /path/to/bishon-release-2.1.0.tar.gz \
-    --pyenv   /path/to/bishon-pyenv-2.1.0.tar.gz \
-    --image   /path/to/bishon-cuda-image-2.1.0.tar \
-    --node    /path/to/bishon-node-2.1.0.tar.gz \
-    --accelerator cuda
+bash scripts/docker/install.sh \
+  --host-dir /opt/bishon-home \
+  --image bishon-app-image-2.2.0.tar \
+  --models bishon-models-2.2.0.tar.gz
 ```
 
-`--node` 是**可选**的：传了就会装上 Node 工具链（`$HOST_DIR/node-env/`），启用[前端热重构](#前端热重构容器启动按需-npm-run-build)。不传也能用——前端 `dist/` 在发布包里已经预构建好，容器启动直接静态托管。
+install.sh 做五件事：
 
-`install.sh` 干这些事：
-
-1. **文件系统校验**（[避坑指南 #2](#避坑指南对照表)）：
-   - 拒绝 `/mnt/*`、`/media/*`、`/run/media/*` 路径（覆盖 WSL drvfs 与 Linux 自动挂载，SQLite WAL 会 I/O 错误）；
-   - 拒绝 `9p|drvfs|tmpfs|overlay|smbfs|cifs` 文件系统；
-2. 创建目录骨架（`python-env/` `bishon/` `models/` `BISHON_DB/{faiss,content}` `logs/{debug_logs,qa_logs}`）；
-3. `docker load` 镜像 tar；
-4. 解压发布包（源码 + 脚本），原子 mv 到 `<host-dir>/`；
-4b. 解压 python-env 独立 tarball（`--pyenv`，首次安装必需）；
-5. 仅当 `.env` 不存在时拷贝 `.env.example` 为 `.env`（**永不被覆盖**）；
-6. 写 `.image-tag` 与 `.accelerator`。
-
-**安装后必做**：编辑 `<host-dir>/.env`，把 `OPENAI_API_BASE` 和 `EMBEDDING_API_BASE` 改为部署机上真实可达的 URL（[避坑指南 #1](#避坑指南对照表)：**不要用 `host.docker.internal`**，详见下方避坑表）。
+1. 文件系统校验 —— 拒绝 9p/drvfs/tmpfs/overlay/cifs（SQLite WAL 在上面会 I/O 错误）；
+2. 建目录骨架（`BISHON_DB/`、`logs/`、`models/`）；
+3. 落镜像（load / pull / existing 三选一）；
+4. **镜像自检** —— 代码、前端产物、`/entrypoint.sh`、路径契约四项缺一就失败，避免拿到半成品镜像；
+5. `.env` 初始化（已存在则保留）+ 写 `.image-tag` / `.accelerator` / `.network`。
 
 ## 部署机：启动与健康检查
 
 ```bash
-bash /var/lib/bishon/scripts/docker/start.sh --host-dir /var/lib/bishon
+bash scripts/docker/start.sh --host-dir /opt/bishon-home
+bash scripts/docker/start.sh --host-dir /opt/bishon-home --network host   # 推理服务在宿主
 ```
 
-`start.sh` 会：
+三个端点分工不同：
 
-1. 读取 `.image-tag` 决定镜像，读取 `.accelerator` 决定 GPU 标志；
-2. `docker rm -f bishon`（清理同名旧容器）；
-3. `docker run -d` 启动，挂载 `<host-dir>` + `--env-file <host-dir>/.env` + `--gpus all` + 端口 8777；
-4. 轮询 `curl http://localhost:8777/api/health`，**最长等 180 秒**（冷启动需要加载 torch/paddle/transformers 与 Rerank/OCR 模型）；
-5. 健康检查通过后，再 `curl /bishon/` 校验静态资源（[避坑指南 #4 陷阱 2](#避坑指南对照表)）。
+| 端点 | 用途 | 行为 |
+|---|---|---|
+| `/healthz` | 存活探针 | 只回 `{"status":"alive"}`，不碰模型与 GPU，进程假死才失败 |
+| `/readyz` | 就绪探针 | 读后台探测快照，`unknown` 算未就绪返回 503，`disabled` 不算失败 |
+| `/api/health` | 人看的面板 | 7 个子服务明细、队列深度、版本、运行时长，恒 200 |
 
-启动成功的标志：日志末尾有 `Bishon is up (after Ns)` 与 `UI assets served at /bishon/ (200 OK)`。
+`/api/health` 恒 200，**不能当探针**——进程假死它也会回 ok。
 
-服务地址：<http://localhost:8777/bishon/>
+start.sh 会等 `/healthz` 最多 180s（覆盖 torch/paddle 导入 + Rerank/OCR 权重加载），然后校验 `/bishon/` 200 与一个 JS 资源可达，失败自动打 `docker logs` 尾部。
 
-## 部署机：升级（publish）
-
-代码或模型变更时，开发机重跑 `make-release.sh`（同版本号或递增均可，递增更清晰），把新 `bishon-release-<v>.tar.gz` 复制到部署机后：
+冷启动阶段的 `/readyz` 返回 503 是正常的：
 
 ```bash
-bash /var/lib/bishon/scripts/upgrade.sh \
-    --host-dir /var/lib/bishon \
-    --release /path/to/bishon-release-2.1.1.tar.gz
-
-bash /var/lib/bishon/scripts/docker/stop.sh  --host-dir /var/lib/bishon
-bash /var/lib/bishon/scripts/docker/start.sh --host-dir /var/lib/bishon
+docker logs -f bishon              # 看 "BISHON_DB_PATH=..." 与 uvicorn 启动行
+curl -s localhost:8777/healthz     # {"status":"alive"}
+curl -s localhost:8777/readyz      # 冷启动期 503，模型就绪后 200
 ```
 
-`upgrade.sh` 用 overlay 方式（`cp -a` 覆盖）更新 `bishon/`、`models/`、`scripts/`，**永远不动**：
-
-- `.env`（用户配置）
-- `BISHON_DB/`（运行时数据）
-- `logs/`（运行时日志）
-- `.image-tag`、`.accelerator`
-
-如需升级 Python 依赖，开发机重跑 `make-release.sh` 产出新的 `bishon-pyenv-<ver>.tar.gz`，然后在部署机：
+## 部署机：升级与回滚
 
 ```bash
-bash /var/lib/bishon/scripts/upgrade.sh --host-dir /var/lib/bishon --release bishon-release-2.1.1.tar.gz --pyenv bishon-pyenv-2.1.1.tar.gz
-bash /var/lib/bishon/scripts/docker/stop.sh  --host-dir /var/lib/bishon
-bash /var/lib/bishon/scripts/docker/start.sh --host-dir /var/lib/bishon
+# 离线换镜像
+bash scripts/docker/upgrade.sh --host-dir /opt/bishon-home --image bishon-app-image-2.2.1.tar
+
+# 在线拉取
+bash scripts/docker/upgrade.sh --host-dir /opt/bishon-home --pull --tag 2.2.1
+
+# 本地已有镜像
+bash scripts/docker/upgrade.sh --host-dir /opt/bishon-home --image-ref bishon-app:2.2.1
+
+# 同版本重跑（只改挂载/环境变量；tag 未变时会照样重建容器）
+bash scripts/docker/upgrade.sh --host-dir /opt/bishon-home --image-ref bishon-app:2.2.0
 ```
 
-若镜像的 miniconda3 base 版本变了，**必须同时重新 build + load 镜像**。`install.sh` 不重新跑——它假设首次安装已完成；改用：
+升级只做三件事：换镜像 tag → 可选换 models → 重启。`.env`、`BISHON_DB/`、`logs/` 不碰。
+
+回滚：
 
 ```bash
-docker load -i /path/to/bishon-cuda-image-2.1.1.tar   # 加载新镜像
-echo "bishon-cuda:2.1.1" > /var/lib/bishon/.image-tag  # 切换 tag
-bash /var/lib/bishon/scripts/upgrade.sh --host-dir /var/lib/bishon --release bishon-release-2.1.1.tar.gz --pyenv bishon-pyenv-2.1.1.tar.gz
-bash /var/lib/bishon/scripts/docker/stop.sh  --host-dir /var/lib/bishon
-bash /var/lib/bishon/scripts/docker/start.sh --host-dir /var/lib/bishon
+echo "bishon-app:2.2.0" > /opt/bishon-home/.image-tag
+bash /opt/bishon-home/scripts/docker/start.sh --host-dir /opt/bishon-home
 ```
 
-### 升级 Node 工具链 / 启用前端热重构
-
-`make-release.sh` 默认额外产出 `bishon-node-<ver>.tar.gz`（Node 二进制 + Bishon 前端 `node_modules`，约 350 MB）。首次安装时通过 `install.sh --node <tar>` 启用；之后单独升级 Node 或 npm 包只需：
-
-```bash
-bash /var/lib/bishon/scripts/upgrade.sh \
-    --host-dir /var/lib/bishon \
-    --release  /path/to/bishon-release-2.2.0.tar.gz \
-    --node     /path/to/bishon-node-2.2.0.tar.gz
-
-bash /var/lib/bishon/scripts/docker/stop.sh  --host-dir /var/lib/bishon
-bash /var/lib/bishon/scripts/docker/start.sh --host-dir /var/lib/bishon
-```
-
-`upgrade.sh --node` 替换 `$HOST_DIR/node-env/`（swap 方式，无运行时数据需保留），**不动镜像、不动 bishon 源码**。容器重启后 entrypoint 会自动重新绑定 Node 工具链。
-
-## 前端热重构（容器启动按需 `npm run build`）
-
-启用后（`install.sh --node` 或 `upgrade.sh --node`），容器每次启动 entrypoint 会比较 `front_end/src/*.{vue,ts,scss,css,json}` 与 `dist/bishon/index.html` 的 mtime。源较新就自动 `npm run build` 重建 dist。
-
-典型工作流——改完前端代码后：
-
-```bash
-# 1. 编辑 front_end/src/components/Chat.vue（在 host-dir 上直接改）
-vim /var/lib/bishon/bishon/front_end/src/components/Chat.vue
-
-# 2. 重启容器，entrypoint 自动 rebuild
-bash /var/lib/bishon/scripts/docker/stop.sh  --host-dir /var/lib/bishon
-bash /var/lib/bishon/scripts/docker/start.sh --host-dir /var/lib/bishon
-
-# 3. 看 npm 输出（如果触发了 rebuild）
-docker logs bishon 2>&1 | grep '\[npm\]'
-```
-
-启动日志会出现下面之一：
-
-- `[entrypoint] frontend source newer than dist → running npm run build` + `[entrypoint] frontend dist rebuilt` —— 触发了重构
-- `[entrypoint] frontend dist up-to-date, skipping rebuild` —— dist 比 src 新，跳过
-
-构建失败（`npm run build` 返回非零）会让 entrypoint 退出非零，容器进入 CrashLoop。`docker logs bishon` 看完整 `[npm]` 前缀输出定位错误。
-
-### Node 工具链不进镜像的设计
-
-镜像里**没有** Node/npm——只有 ~10 行的 `/launcher.sh` stub。真正的 entrypoint 逻辑住在 `$HOST_DIR/bishon/docker/entrypoint.sh`（含 4 个 `entrypoint_lib/` 子模块），通过 bind mount 进入容器。这意味着：
-
-- 改前端构建逻辑 / Node 绑定 / mtime 比较 → `upgrade.sh --release <new>` 即可，**不需要重打镜像**
-- 升级 Node 版本或 npm 包 → `upgrade.sh --node <new>`，**不需要重打镜像**
-- 唯一需要重打镜像的场景：改 `docker/launcher.sh` 本身（设计上永久不变）
+旧镜像默认保留，确认无需回滚后再 `docker rmi`。
 
 ## 部署机：卸载
 
 ```bash
-# 不删数据：仅移除容器 + 镜像
-bash /var/lib/bishon/scripts/uninstall.sh --host-dir /var/lib/bishon
-
-# 完全清除：脚本拒绝自动 rm -rf，需要手动执行（防误删）
-bash /var/lib/bishon/scripts/uninstall.sh --host-dir /var/lib/bishon --purge-data
-# 然后人工:
-rm -rf /var/lib/bishon
+bash scripts/docker/stop.sh --host-dir /opt/bishon-home      # 停容器
+docker rmi bishon-app:2.2.0                                  # 删镜像
 ```
+
+脚本不会 `rm -rf` 数据目录。彻底清除需人工确认后自己删：
+
+```bash
+# 确认已备份，再执行
+rm -rf /opt/bishon-home
+```
+
+## 裸金属形态
+
+```bash
+bash deploy.sh --non-interactive --mode bare-metal \
+  --source-dir /opt/Bishon/V2/main \
+  --host-dir   /opt/bishon-home
+```
+
+与 Docker 形态共用 `BISHON_HOME` 路径契约：数据仍落 host-dir，代码跑在 `--source-dir`。依赖安装走 `scripts/common/install-requirements.sh --cpu|--gpu`。
 
 ## 避坑指南对照表
 
-对应 `F:\Note\Typora\系统\docker\Docker部署避坑指南.md` 的 5 类陷阱：
-
-| # | 避坑指南条目 | 本设计对策 | 实现位置 |
+| # | 陷阱 | 本设计对策 | 实现位置 |
 |---|---|---|---|
-| 1 | `host.docker.internal` 在嵌套虚拟化（VMware / WSL2 原生 Docker Engine）中只解析到 docker0 网桥，访问不到 Windows 主机 | 不依赖任何 host 别名。`.env` 中 `OPENAI_API_BASE` / `EMBEDDING_API_BASE` 由用户显式填部署机真实可达 URL（同机部署可填 `http://localhost:11434/v1` 或同网段 IP）。`install.sh` 末尾提示这一步。 | `.env.example`、`install.sh:Next steps` |
-| 2 | WSL2 通过 9p 协议访问 NTFS，SQLite 的 WAL 模式（依赖 mmap / 共享内存）会触发 I/O 错误，容器无限重启 | `install.sh` 在 mkdir 后立即 `df -T` 校验，拒绝 `/mnt/*`、`/media/*`、`/run/media/*` 路径，并拒绝 `df -T` 报告为 `9p`/`drvfs`/`tmpfs`/`overlay`/`smbfs`/`cifs` 的文件系统（shell `case` 模式匹配）。引导用户用 ext4 路径（如 `~/bishon-home`、`/var/lib/bishon`）。 | `install.sh` 第 1 段文件系统校验 |
-| 3 | 容器默认 UTC 时区，业务代码用本地时间生成查询参数会与 UTC+8 数据服务错位 8 小时 | 镜像内三件套：① `apt install tzdata`；② `ENV TZ=Asia/Shanghai`；③ `ln -snf /usr/share/zoneinfo/$TZ /etc/localtime`。`docker run --rm <image> date` 应显示 CST。 | `docker/Dockerfile.cuda` |
-| 4 陷阱 1 | 发布流程把开发机的本地 `.env` 打入发布包，部署时覆盖目标环境已定制配置 | 发布包**不含 `.env`**（`make-release.sh` rsync 排除）。`install.sh` 仅当 `.env` 不存在时从 `.env.example` 创建；`upgrade.sh` **永远不动 `.env`**。 | `make-release.sh` rsync、`install.sh` step 5、`upgrade.sh` |
-| 4 陷阱 2 | 发布包遗漏静态资源目录，启动时路由检测失败，访问返回 404 | ① `make-release.sh` 前置校验 `bishon_kernel/bishon_server/dist/bishon/index.html` 存在；② 安装时再校验；③ `start.sh` 启动后 `curl /bishon/` 验证 200。 | `make-release.sh` step 0c、`install.sh` step 4、`start.sh` step 5 |
-| 5 | 部署后不校验，容器启动成功 ≠ 服务可用 | `start.sh` 内置：① `curl /api/health` 等待 180 秒（覆盖冷启动）；② `curl /bishon/` 校验静态资源；③ 失败时 `docker logs bishon | tail -50` 自动打印。 | `start.sh` step 4–5 |
+| 1 | `host.docker.internal` 在嵌套虚拟化（VMware / WSL2 原生 Docker Engine）只解析到 docker0 网桥，访问不到 Windows 主机 | 不依赖任何 host 别名。`.env` 里 `OPENAI_API_BASE` / `EMBEDDING_API_BASE` 由用户填部署机真实可达 URL；bridge 模式用网桥 IP（`http://172.17.0.1:8000/v1`），`--network host` 可用 localhost | `.env.example`、`wizard.sh` |
+| 2 | WSL2 通过 9p 访问 NTFS，SQLite WAL（依赖 mmap / 共享内存）I/O 报错，容器无限重启 | install.sh mkdir 后立即 `df -T` 校验，拒绝 `/mnt/*`、`/media/*`、`/run/media/*` 与 9p/drvfs/tmpfs/overlay/cifs | `install.sh` 第 1 段 |
+| 3 | 容器默认 UTC，业务用本地时间生成查询参数会与 UTC+8 数据错位 8 小时 | `apt install tzdata` + `ENV TZ=Asia/Shanghai` + `ln -snf /usr/share/zoneinfo/$TZ /etc/localtime` | `docker/Dockerfile.app` base 阶段 |
+| 4-1 | 发布包带上开发机 `.env`，覆盖目标环境定制配置 | 发布包不含 `.env`；install.sh 仅在缺失时从 `.env.example` 创建；upgrade.sh 永不动 `.env` | `make-release.sh`、`install.sh`、`upgrade.sh` |
+| 4-2 | 发布包遗漏静态资源，启动后 404 | 镜像内由 frontend 阶段构建并 COPY；install.sh 自检 `dist/bishon/index.html`；start.sh 再 `curl /bishon/` 验 200 | `Dockerfile.app`、`install.sh`、`start.sh` |
+| 5 | 部署后不校验，容器起来了 ≠ 服务可用 | start.sh：① 等 `/healthz` 180s；② 校验 `/bishon/` 与 JS 资源；③ 失败自动 `docker logs \| tail -50` | `start.sh` 第 4–5 段 |
+| 6 | 16 GB 显存卡上，容器内 OCR / FAISS / rerank 的 GPU 加速吃满显存，同机 vLLM 单次请求从 0.3 s 退化到 >120 s | `.env.example` 三项 `*_USE_GPU` 默认 `false`，按显存余量逐项打开 | `.env.example` |
 
 ## 常见排障
 
-### 启动后 `/api/health` 始终返回不成功
-
-按顺序检查：
+### 启动后 `/healthz` 一直不通
 
 ```bash
 docker logs bishon 2>&1 | tail -100
-docker exec bishon ls /opt/bishon-home/bishon/bishon_kernel/bishon_server/dist/bishon/
+docker exec bishon ls /opt/bishon/app/bishon_kernel/bishon_server/dist/bishon/
 docker exec bishon /opt/miniconda3/envs/bishon/bin/python -c "import torch; print(torch.cuda.is_available())"
 docker exec bishon bash -lc 'echo LLM=$OPENAI_API_BASE; curl -sS -m 5 "$OPENAI_API_BASE/models" | head -c 200'
 ```
 
-最后一条用单引号让 `$OPENAI_API_BASE` 在**容器内**展开。若返回空或错误，说明容器无法访问 LLM 服务 — 检查 [.env] 配置（[避坑指南 #1](#避坑指南对照表)）。
+最后一条用单引号让 `$OPENAI_API_BASE` 在**容器内**展开。返回空说明容器访问不到推理服务——回到陷阱 #1。
 
-### WSL2 部署：`/api/health` 报 `gpu` 不健康，或 `torch.cuda.is_available()` 返回 False
+### `/healthz` 通但 `/readyz` 一直 503
 
-容器里 `nvidia-smi` 正常但 `torch.cuda` / `paddle.cuda` 用不了，典型症状是 `cuInit(0)` 返回错误码 500（`CUDA_ERROR_SYMBOL_NOT_FOUND`）。根因是 `nvidia-container-runtime` 在 WSL 下 cherry-pick 驱动文件时漏掉了 `libnvdxgdmal.so.1`。`start.sh` 已在 WSL 分支自动 bind-mount `/usr/lib/wsl:/usr/lib/wsl:ro` 规避；若仍报错（例如换了镜像或手动启动），完整排查清单见 [docs/wsl-docker-gpu-pitfall.md](wsl-docker-gpu-pitfall.md)。
+`/readyz` 读的是后台探测快照。看 `/api/health` 面板确认哪个子服务没就绪：
+
+```bash
+curl -s localhost:8777/api/health | python -m json.tool
+```
+
+`llm`/`embedding` 为 `unknown` 说明探测还没跑完或服务不可达；`M00N_SHOT` 之类 `disabled` 不算失败。确需"LLM 不就绪就不放流量"时设 `BISHON_READY_REQUIRE_LLM=1`。
+
+### WSL2 部署：`torch.cuda.is_available()` 返回 False
+
+容器里 `nvidia-smi` 正常但 torch/paddle 用不了，典型症状 `cuInit(0)` 返回 500（`CUDA_ERROR_SYMBOL_NOT_FOUND`）。根因是 `nvidia-container-runtime` 在 WSL 下 cherry-pick 驱动文件时漏掉 `libnvdxgdmal.so.1`。`start.sh` 已在 WSL 分支自动 bind-mount `/usr/lib/wsl:/usr/lib/wsl:ro`；手动 `docker run` 时要自己加这个挂载。完整清单见 [wsl-docker-gpu-pitfall.md](wsl-docker-gpu-pitfall.md)。
 
 ### 安装时报 "filesystem is 9p/drvfs"
 
-把 `<host-dir>` 换成 WSL ext4 路径，例如 `~/bishon-home`（=`/home/<user>/bishon-home`）或 `/var/lib/bishon`。**不要**用 `/mnt/c/...` 之类 Windows 盘符。
+把 `<host-dir>` 换成 WSL ext4 路径，如 `~/bishon-home` 或 `/var/lib/bishon`。不要用 `/mnt/c/...`。
 
-### publish 后容器仍跑老代码
+### 升级后容器仍跑老代码
 
-确认你跑了 `stop.sh && start.sh`（publish 不重启容器）。校验：
+镜像 tag 与代码内容绑定，先确认容器实际在跑哪个 tag：
 
 ```bash
-docker exec bishon sha256sum /opt/bishon-home/bishon/bishon_kernel/bishon_server/app.py
-# 对照宿主侧:
-sha256sum /var/lib/bishon/bishon/bishon_kernel/bishon_server/app.py
+docker inspect bishon --format '{{.Config.Image}}'
+cat /opt/bishon-home/.image-tag
+docker exec bishon python -c "import bishon_kernel; print(bishon_kernel.__file__)"
 ```
 
-两个 hash 应该一致。
+三者不一致说明 upgrade.sh 没走完（被 `--no-restart` 打断或 start.sh 失败），重跑 `upgrade.sh` 或 `start.sh`。
+
+### 镜像太大（>10 GB）
+
+主体是 9.9 GB 的 conda 环境，`docker save` 的 tar 不压缩。带宽紧张时压缩传输：
+
+```bash
+docker save bishon-app:<ver> | zstd -19 -T0 > bishon-app-image-<ver>.tar.zst   # 约 6 GB
+zstd -dc bishon-app-image-<ver>.tar.zst | docker load                          # 部署端
+```
+
+根治靠瘦身（见「构建镜像」下的体积构成表），属后续工作。
 
 ### 镜像构建慢 / 失败
 
-`docker/Dockerfile.cuda` 中的 `wget miniconda` 这一步需要网络。如需完全离线构建：
+耗时集中在两个下载：miniconda（~130MB）和 GPU wheel（torch 843MB + paddle 2GB + cudnn 707MB）。
 
-1. 在开发机下载 `Miniconda3-latest-Linux-x86_64.sh` 放到 `docker/`；
-2. Dockerfile 改 `wget` 行为 `COPY Miniconda3-latest-Linux-x86_64.sh /tmp/miniconda.sh`；
-3. 重跑 `build-image.sh`。
-
-（本项留作后续优化，本轮默认联网构建。）
+- pip 默认走清华源；`pypi.nvidia.com` 直连约 0.1MB/s，不要用。
+- `npm ci` 默认走 npmmirror。
+- 浅克隆/代理环境下若 miniconda 两个源都失败，预先把安装包放进 `docker/` 并改 Dockerfile 为 `COPY`。
+- 构建缓存：改了 `requirements*.txt` 会重跑 pydeps 层（十几分钟）；只改代码时重跑很快。
 
 ## 不在本文档范围
 
-- **Ascend（CANN）镜像**：`docker/Dockerfile.ascend` 为占位文件，本轮不实现。需要时按文件内 TODO 实现，并扩展 `start.sh` 的 `ascend` 分支。
-- **docker-compose**：单容器 + 外部 LLM 的设计不需要 compose；如未来把 LLM 也容器化再加。
-- **CI 自动构建镜像**：本轮人工构建；CI 集成留作后续。
-- **Windows Docker Desktop 适配**：用户场景是 WSL/Linux；Windows Docker Desktop 不在主路径。
+- **Ascend（CANN）镜像**：`docker/Dockerfile.ascend` 为占位文件，未实现。
+- **Kubernetes 清单**：由使用方按 `docs/design/multimode-deployment-design.md` 的契约自行编写（`/healthz` 作 liveness、`/readyz` 作 readiness、`replicas: 1` + `strategy: Recreate`）。
+- **docker-compose**：单容器 + 外部推理服务的设计不需要 compose。
+- **CI 自动构建镜像**：当前人工构建。
+- **Windows Docker Desktop**：主路径是 WSL/Linux。

@@ -271,8 +271,8 @@ bash scripts/docker/make-release.sh   --version 2.1.0
 # Deploy side (any Linux host with Docker + NVIDIA Container Toolkit)
 bash scripts/docker/install.sh \
     --host-dir /var/lib/bishon \
-    --release bishon-release-2.1.0.tar.gz \
-    --image   bishon-cuda-image-2.1.0.tar
+    --image  bishon-app-image-2.1.0.tar \
+    --models bishon-models-2.1.0.tar.gz
 # edit /var/lib/bishon/.env, then:
 bash /var/lib/bishon/scripts/docker/start.sh --host-dir /var/lib/bishon
 ```

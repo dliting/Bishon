@@ -94,11 +94,12 @@ drivers on /usr/lib/wsl/drivers/<dir>/nvcubins.bin              type 9p ...
 docker run --rm --gpus all \
     -v /usr/lib/wsl:/usr/lib/wsl:ro \
     --entrypoint /opt/miniconda3/envs/bishon/bin/python \
-    -v /opt/miniconda3/envs/bishon:/opt/miniconda3/envs/bishon \
-    bishon-cuda:2.2.0-dev \
+    bishon-app:2.2.0 \
     -c 'import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))'
 # True NVIDIA GeForce RTX 3080 Laptop GPU
 ```
+
+自包含镜像里已经有 `/opt/miniconda3/envs/bishon`，不需要再从宿主挂载 env。
 
 `scripts/docker/start.sh` 已经在 WSL 分支自动加上这个 mount（检测条件：
 `grep -qi microsoft /proc/version` 且 `/usr/lib/wsl/drivers` 存在）。

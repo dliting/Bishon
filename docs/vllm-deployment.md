@@ -227,12 +227,9 @@ release 包由 `make-release.sh` 生成，包含：
 
 | 文件 | 大小 | 说明 |
 |------|------|------|
-| `bishon-cuda-image-2.2.0.tar` | ~3.1G | Docker 镜像 |
-| `bishon-release-2.2.0.tar.gz` | ~2M | Bishon 源码 + 前端 + 部署脚本（不含 python-env） |
-| `bishon-pyenv-2.2.0.tar.gz` | ~7G | Python conda 运行环境（首次安装必需） |
-| `bishon-models-2.2.0.tar.gz` | ~1.0G | Reranker + OCR 模型权重 |
-| `bishon-node-2.2.0.tar.gz` | ~161M | Node.js 前端依赖（可选） |
-| `deploy.sh` | — | 部署入口脚本 |
+| `bishon-app-image-2.2.0.tar` | ~6G | 自包含镜像（代码 + Python 环境 + 前端产物） |
+| `bishon-models-2.2.0.tar.gz` | ~1.0G | Reranker + OCR 模型权重 + tiktoken 缓存 |
+| `bishon-deploy-2.2.0.tar.gz` | ~50K | 部署脚本 + `.env.example` |
 
 ### 2. 传输到目标机器
 
@@ -253,9 +250,7 @@ for f in *.sha256; do sha256sum -c "$f"; done
 bash deploy.sh --non-interactive \
   --mode docker-offline \
   --host-dir /opt/bishon-home \
-  --release bishon-release-2.2.0.tar.gz \
-  --pyenv bishon-pyenv-2.2.0.tar.gz \
-  --image bishon-cuda-image-2.2.0.tar \
+  --image  bishon-app-image-2.2.0.tar \
   --models bishon-models-2.2.0.tar.gz \
   --no-start
 ```

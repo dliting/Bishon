@@ -200,32 +200,55 @@ bash run_all_tests.sh
 见 [`docs/deployment.md`](./deployment.md)。要点：
 
 ```bash
-# 构建镜像（联网，下载 cuda base + miniconda）
-bash scripts/docker/build-image.sh --version 2.1.0
+# 一次性：先把 4 GB 依赖层固化下来（打 tag bishon-pydeps:<ver>）
+bash scripts/docker/build-image.sh --version 2.2.0 --deps-only
+
+# 日常：全量构建，依赖层直接复用，只重跑代码 / 前端层
+bash scripts/docker/build-image.sh --version 2.2.0
 
 # 制作离线发布包（镜像 tar + 模型 tar + 部署包）
-bash scripts/docker/make-release.sh --version 2.1.0
+bash scripts/docker/make-release.sh --version 2.2.0
 
-# 产物在 dist/release-2.1.0/
-ls -la dist/release-2.1.0/
+# 产物在 dist/release-2.2.0/
+ls -la dist/release-2.2.0/
 ```
+
+**为什么重建镜像会"又在下载 4 GB"**：镜像里装的是 pip wheel（torch 843 MB、
+paddle 2 GB、cudnn 707 MB 等 CUDA 运行时库），**不是模型**——模型一直在
+`/opt/bishon-home/models`，以卷的形式挂到容器 `/data/models`，从不进镜像。
+
+下载重复发生只有两个原因：
+
+1. **层缓存被清掉了**。这台机器是 legacy builder，它的"构建缓存"就是没有 tag 的
+   中间层，`docker image prune` 会把它们当 dangling 删掉。`--deps-only` 给依赖层
+   打了 `bishon-pydeps:<ver>` tag，它就不再是 dangling，清理磁盘也不会被删。
+2. **依赖清单或 pip 相关 ENV 变了**。Docker 层缓存逐层向下失效，改
+   `requirements*.txt`、`install-requirements.sh` 或 Dockerfile 里 pydeps 段的
+   任何 `ENV`（包括 `PIP_INDEX_URL`）都会让 `pip install` 那一层重建。
+
+下载速度参考（同一台机器实测）：清华 pypi 5.4 MB/s、腾讯 7.8 MB/s（默认）、
+中科大索引可读但 wheel 抓取不稳、阿里约 1 MB/s。torch 的 `cu126` wheel 国内
+没有镜像（阿里 pytorch-wheels 只到 2.9.1，清华 cu126 目录 404），只能走
+`download.pytorch.org`，约 1 MB/s——843 MB 要 15 分钟，是构建最慢的一段。
 
 ## 常见问题
 
 ### Q: 改完代码后 Docker 镜像里跑的还是旧代码？
 
-容器内代码来自 host-dir/bishon/（部署机），与开发机的 `/opt/Bishon/V2` 无关。开发机改动需要走 publish 流程才能进容器：
+代码已经固化在镜像里（`/opt/bishon/app/bishon_kernel`），不再从宿主 bind-mount
+注入——所以改完代码必须重建镜像，容器不会自己看到宿主上的改动。重建只重跑
+`runtime` 与 `frontend` 两层，依赖层复用，通常十几秒：
 
 ```bash
-# 开发机：重新打包
+# 开发机：重建镜像（依赖层复用，秒级）
+bash scripts/docker/build-image.sh --version <new>
+
+# 打包并带到部署机
 bash scripts/docker/make-release.sh --version <new>
-# 把新 tarball 拷到部署机，再
-bash <host-dir>/scripts/upgrade.sh --host-dir <host-dir> --release <new-tar>
-bash <host-dir>/scripts/docker/stop.sh  --host-dir <host-dir>
-bash <host-dir>/scripts/docker/start.sh --host-dir <host-dir>
+bash deploy.sh upgrade --release dist/release-<new>.tar
 ```
 
-详见 [`docs/deployment.md` § 部署机：升级](./deployment.md#部署机升级publish)。
+详见 [`docs/release-ops.md`](./release-ops.md) 与 [`docs/deployment.md`](./deployment.md)。
 
 ### Q: SQLite 还是报 WAL 错误？
 

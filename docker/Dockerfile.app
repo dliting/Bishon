@@ -12,6 +12,9 @@
 # 构建（构建上下文必须是仓库根目录，需要代码与 requirements）：
 #   docker build -f docker/Dockerfile.app -t bishon-app:2.2.0 \
 #       --build-arg GIT_SHA=$(git rev-parse --short HEAD) .
+#
+# 只想先固化 4 GB 依赖层（推荐，见 build-image.sh --deps-only）：
+#   docker build -f docker/Dockerfile.app --target pydeps -t bishon-pydeps:2.2.0 .
 
 ARG CUDA_BASE=nvidia/cuda:12.6.3-runtime-ubuntu22.04
 ARG NODE_BASE=node:22-bookworm-slim
@@ -57,14 +60,27 @@ FROM base AS pydeps
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# 国内默认走清华源；内网构建用 --build-arg PIP_INDEX_URL=<内部源> 覆盖。
-# 转成 ENV 才真正生效：pip 认 PIP_INDEX_URL 环境变量，光声明 ARG 不会改变解析源。
-ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+# pip 源默认腾讯云。同一台机器同一时刻拉 nvidia-cudnn-cu12（707 MB）实测：
+#   腾讯 mirrors.cloud.tencent.com/pypi  7.8 MB/s
+#   清华 pypi.tuna.tsinghua.edu.cn       5.4 MB/s
+#   中科大 mirrors.ustc.edu.cn/pypi      索引可读但 wheel 抓取不稳定
+#   阿里 mirrors.aliyun.com/pypi         当时只有约 1 MB/s，放弃
+# 内网构建用 --build-arg PIP_INDEX_URL=<内部源> 覆盖。转成 ENV 才真正生效：
+# pip 认 PIP_INDEX_URL 环境变量，光声明 ARG 不会改变解析源。
+ARG PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple
 ENV PIP_INDEX_URL=${PIP_INDEX_URL}
+
+# torch 的 cu126 wheel 国内没有镜像：阿里 pytorch-wheels 只到 2.9.1，清华 cu126
+# 目录 404。只能走 download.pytorch.org，实测约 1 MB/s —— 843 MB 要 15 分钟，
+# 是全流程最慢的一段。requirements-gpu.txt 里保留官方 --extra-index-url 即因此。
+# 代价可控的前提是这一层不被重复构建，见 scripts/docker/build-image.sh 的 --deps-only。
 
 ENV CONDA_DIR=/opt/miniconda3 \
     BISHON_PY=/opt/miniconda3/envs/bishon/bin/python \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    PIP_TIMEOUT=120 \
+    PIP_RETRIES=5 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
 
 RUN for url in \
         https://mirrors.tuna.tsinghua.edu.cn/anaconda/miniconda/Miniconda3-latest-Linux-x86_64.sh \

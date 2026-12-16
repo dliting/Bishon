@@ -215,6 +215,23 @@ EOF
     grep -qE '^    "\$REPO_ROOT"$'                          "$REPO_ROOT/scripts/docker/build-image.sh"
 }
 
+@test "build-image.sh pins dependency layer so prune cannot force a 4GB re-download" {
+    grep -q 'DEPS_IMAGE="bishon-pydeps:$VERSION"'   "$REPO_ROOT/scripts/docker/build-image.sh"
+    grep -q -- '--deps-only'                        "$REPO_ROOT/scripts/docker/build-image.sh"
+    grep -q -- '--target pydeps'                    "$REPO_ROOT/scripts/docker/build-image.sh"
+}
+
+@test "build-image.sh tags a temp image instead of deleting the live tag first" {
+    grep -q 'TMP_TAG="bishon-app:pending-'          "$REPO_ROOT/scripts/docker/build-image.sh"
+    # 构建前不能删正式 tag：中途失败会让手上可用镜像消失
+    ! grep -qE '^docker rmi "\$IMAGE"'             "$REPO_ROOT/scripts/docker/build-image.sh"
+}
+
+@test "Dockerfile.app uses a China pip mirror with retries" {
+    grep -q 'PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple' "$REPO_ROOT/docker/Dockerfile.app"
+    grep -q 'PIP_RETRIES=5'                                               "$REPO_ROOT/docker/Dockerfile.app"
+}
+
 @test "make-release.sh ships image + models + deploy bundle only" {
     grep -q 'bishon-app-image-' "$REPO_ROOT/scripts/docker/make-release.sh"
     grep -q 'bishon-models-'    "$REPO_ROOT/scripts/docker/make-release.sh"

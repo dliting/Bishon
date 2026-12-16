@@ -185,3 +185,40 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=180s --retries=3 \
     CMD curl -fsS http://localhost:8777/healthz >/dev/null || exit 1
 
 ENTRYPOINT ["/entrypoint.sh"]
+
+# ---------------------------------------------------------------------------
+# dev：依赖层 + 挂载的代码，改代码不用重建镜像
+#
+#   docker build -f docker/Dockerfile.app --target dev -t bishon-dev:2.2.0 .
+#   docker run --rm --gpus all --network host \
+#       -v $(pwd):/opt/bishon/app -v /opt/bishon-home:/data \
+#       --env-file /opt/bishon-home/.env bishon-dev:2.2.0
+#
+# 与 runtime 的唯一差别是"代码从哪来"：这里 /opt/bishon/app 不 COPY 代码，
+# 由卷注入；依赖、entrypoint 校验（C1 契约、模型卷、端口）与生产镜像完全一致，
+# 所以 dev 里跑通 = 生产镜像里能跑通。改依赖仍走 requirements + pydeps 重建。
+# ---------------------------------------------------------------------------
+FROM pydeps AS dev
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+WORKDIR /opt/bishon/app
+
+COPY docker/entrypoint.app.sh /entrypoint.sh
+
+RUN sed -i 's/\r$//' /entrypoint.sh \
+    && chmod +x /entrypoint.sh \
+    && mkdir -p /data
+
+# 代码目录是宿主挂进来的：不写 .pyc，免得仓库里长出一堆 __pycache__
+ENV PATH=/opt/miniconda3/envs/bishon/bin:$PATH \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    BISHON_HOME=/data \
+    MODELS_DIR=/data/models \
+    BISHON_PORT=8777 \
+    BISHON_LOG_SINKS=stdout
+
+EXPOSE 8777
+
+ENTRYPOINT ["/entrypoint.sh"]

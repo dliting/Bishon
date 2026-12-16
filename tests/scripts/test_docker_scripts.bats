@@ -232,6 +232,18 @@ EOF
     grep -q 'PIP_RETRIES=5'                                               "$REPO_ROOT/docker/Dockerfile.app"
 }
 
+@test "Dockerfile.app has a dev stage that mounts code instead of copying it" {
+    grep -q '^FROM pydeps AS dev$' "$REPO_ROOT/docker/Dockerfile.app"
+    # dev 阶段不能 COPY 业务代码，否则又退化成"改代码要重建"
+    ! grep -qE '^COPY bishon_kernel .*' <(sed -n '/^FROM pydeps AS dev$/,$p' "$REPO_ROOT/docker/Dockerfile.app")
+}
+
+@test "build-image.sh --dev builds the dev target" {
+    grep -q -- '--dev)'         "$REPO_ROOT/scripts/docker/build-image.sh"
+    grep -q -- '--target dev'   "$REPO_ROOT/scripts/docker/build-image.sh"
+    grep -q 'DEV_IMAGE="bishon-dev:$VERSION"' "$REPO_ROOT/scripts/docker/build-image.sh"
+}
+
 @test "make-release.sh ships image + models + deploy bundle only" {
     grep -q 'bishon-app-image-' "$REPO_ROOT/scripts/docker/make-release.sh"
     grep -q 'bishon-models-'    "$REPO_ROOT/scripts/docker/make-release.sh"

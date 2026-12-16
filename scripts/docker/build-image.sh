@@ -28,11 +28,13 @@ REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 VERSION=""
 CUDA_BASE=""
 DEPS_ONLY=0
+DEV=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --version)    VERSION="$2";   shift 2 ;;
         --cuda-base)  CUDA_BASE="$2"; shift 2 ;;
         --deps-only)  DEPS_ONLY=1;    shift 1 ;;
+        --dev)        DEV=1;          shift 1 ;;
         -h|--help)
             cat <<EOF
 Usage: $0 [--version <ver>] [--cuda-base <image>] [--deps-only]
@@ -44,10 +46,13 @@ Usage: $0 [--version <ver>] [--cuda-base <image>] [--deps-only]
   --deps-only           只构建到 pydeps 阶段并打 tag bishon-pydeps:<ver>。
                         首次约 20-40 分钟（下载 4 GB wheel），之后全量构建
                         复用该层，不再重新下载。
+  --dev                 构建开发镜像 bishon-dev:<ver>（target=dev）：含依赖、
+                        不含代码，代码靠卷挂进 /opt/bishon/app。改代码即时生效。
 
 典型用法：
   bash $0 --deps-only            # 一次性：把 4 GB 依赖层固化下来
-  bash $0                        # 日常：只重跑代码 / 前端层，秒级
+  bash $0                        # 日常：只重跑代码 / 前端层，五分钟出镜像
+  bash $0 --dev                  # 开发调试：改代码不用重建
 EOF
             exit 0 ;;
         *) echo "unknown arg: $1" >&2; exit 1 ;;
@@ -94,6 +99,22 @@ build_deps_layer() {
 
 if [ "$DEPS_ONLY" = "1" ]; then
     build_deps_layer
+    exit 0
+fi
+
+DEV_IMAGE="bishon-dev:$VERSION"
+if [ "$DEV" = "1" ]; then
+    log "Building $DEV_IMAGE (target=dev，代码不 COPY，运行时挂载) ..."
+    docker build \
+        --target dev \
+        -t "$DEV_IMAGE" \
+        -f "$DOCKERFILE" \
+        "${BUILD_ARGS[@]}" \
+        "$REPO_ROOT"
+    log "Built $DEV_IMAGE"
+    log "启动：docker run --rm --gpus all --network host \\"
+    log "        -v $REPO_ROOT:/opt/bishon/app -v /opt/bishon-home:/data \\"
+    log "        --env-file /opt/bishon-home/.env $DEV_IMAGE"
     exit 0
 fi
 

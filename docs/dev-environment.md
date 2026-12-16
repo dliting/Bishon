@@ -213,6 +213,21 @@ bash scripts/docker/make-release.sh --version 2.2.0
 ls -la dist/release-2.2.0/
 ```
 
+**开发时改代码不必重建镜像**：`build-image.sh --dev` 构建 `bishon-dev:<ver>`，
+它只到依赖层、不含代码，代码靠卷挂进 `/opt/bishon/app`：
+
+```bash
+bash scripts/docker/build-image.sh --dev
+docker run --rm --gpus all --network host \
+    -v /opt/Bishon/V2/main:/opt/bishon/app \
+    -v /opt/bishon-home:/data --env-file /opt/bishon-home/.env \
+    bishon-dev:2.2.0
+```
+
+dev 镜像与生产镜像共用同一个 `pydeps` 阶段和同一个 entrypoint，所以 entrypoint
+的契约校验（C1 路径、模型卷、端口）照旧生效——dev 里能起，生产镜像就能起。
+区别只在代码来源：dev 靠挂载，生产靠 `COPY`。
+
 **为什么重建镜像会"又在下载 4 GB"**：镜像里装的是 pip wheel（torch 843 MB、
 paddle 2 GB、cudnn 707 MB 等 CUDA 运行时库），**不是模型**——模型一直在
 `/opt/bishon-home/models`，以卷的形式挂到容器 `/data/models`，从不进镜像。

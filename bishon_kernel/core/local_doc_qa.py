@@ -93,6 +93,9 @@ class LocalDocQA:
                 if use_gpu:
                     import paddle
                     if paddle.device.is_compiled_with_cuda():
+                        # 必须在首次 GPU 分配前压上限，否则 paddle 会按 92% 显存开池。
+                        from bishon_kernel.utils.gpu_utils import configure_paddle_memory_pool
+                        configure_paddle_memory_pool()
                         paddle.device.set_device('gpu:0')
                     else:
                         # Graceful degradation: OCR_USE_GPU=true but paddle is a

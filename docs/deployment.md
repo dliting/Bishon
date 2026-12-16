@@ -221,7 +221,28 @@ bash deploy.sh --non-interactive --mode bare-metal \
 | 4-1 | 发布包带上开发机 `.env`，覆盖目标环境定制配置 | 发布包不含 `.env`；install.sh 仅在缺失时从 `.env.example` 创建；upgrade.sh 永不动 `.env` | `make-release.sh`、`install.sh`、`upgrade.sh` |
 | 4-2 | 发布包遗漏静态资源，启动后 404 | 镜像内由 frontend 阶段构建并 COPY；install.sh 自检 `dist/bishon/index.html`；start.sh 再 `curl /bishon/` 验 200 | `Dockerfile.app`、`install.sh`、`start.sh` |
 | 5 | 部署后不校验，容器起来了 ≠ 服务可用 | start.sh：① 等 `/healthz` 180s；② 校验 `/bishon/` 与 JS 资源；③ 失败自动 `docker logs \| tail -50` | `start.sh` 第 4–5 段 |
-| 6 | 16 GB 显存卡上，容器内 OCR / FAISS / rerank 的 GPU 加速吃满显存，同机 vLLM 单次请求从 0.3 s 退化到 >120 s | `.env.example` 三项 `*_USE_GPU` 默认 `false`，按显存余量逐项打开 | `.env.example` |
+| 6 | 同卡跑 vLLM 时显存被预分配吃光：paddle 默认把池上限设成 92% 且只涨不退，`gpu-memory-utilization` 也常被设得过宽，容器一起来 vLLM 就从 0.3 s 退化到 >120 s | paddle 池上限压到 15%（`BISHON_PADDLE_GPU_MEM_FRACTION`）；推理侧 util 按实际 KV 用量收紧（见「显存预算」） | `bishon_kernel/utils/gpu_utils.py`、`.env.example` |
+
+## 显存预算（同卡跑推理服务时）
+
+Bishon 的 OCR / FAISS / rerank 与 vLLM 共卡时，显存要按"谁预分配了多少"算，不能只算权重。
+本机（RTX 3080 Laptop 16 GB）实测：
+
+| 进程 | 权重 | KV 池 / 池上限 | 说明 |
+|---|---|---|---|
+| vLLM `Qwen3.5-4B-AWQ` | 3.31 GiB | 5.86 GiB（util 0.6 + fp16 KV） | KV 实际使用率仅 3–5% |
+| 同上，收紧后 | 3.31 GiB | 2.67 GiB（util 0.40 + `--kv-cache-dtype fp8`） | 容量 38,592 tokens，仍够 32768 单序列，省 3.2 GiB |
+| vLLM `Qwen3-Embedding-0.6B` | 1.12 GiB | 3.56 → 2.0 GiB（util 0.3 → 0.2） | 8192 上下文只需约 0.9 GB KV |
+| 容器内 paddle（OCR） | — | 默认上限 92% ≈ 15 GB，只涨不退；压到 25% ≈ 4 GB | 实测 A4（1240×1754）峰值约 2.2 GB，**压到 15%（2.4 GB）会卡在分配上** |
+| 容器内 FAISS GPU | — | 10 万条 × 1024 维约 440 MB | 线性可预测 |
+| 容器内 rerank（Qwen3-Reranker-0.6B） | 约 1.1 GiB | 约 1.5–2 GB | 仅 `RERANK_ENABLED=true` 时加载 |
+
+实测结果：GPU 总占用 15.7 GB → 约 10.3 GB（容器未起）；容器全开 GPU 后约 14.6 GB，OCR 单页 20 s 内完成、
+问答 47 s。再往上塞就会互相挤，所以 16 GB 卡上建议 **OCR 走 CPU**（`OCR_USE_GPU=false`，A4 单页几秒，
+显存留给 LLM），`RERANK_ENABLED` 保持关闭。
+
+要点：**vLLM 的 util 是上限不是用量**，按 KV 实际使用率的 5–10 倍留量即可；调低后必须确认日志里的
+`GPU KV cache size` ≥ `max-model-len`，否则启动直接报错。
 
 ## 常见排障
 

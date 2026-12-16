@@ -10,19 +10,25 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 ---
 
-## [Unreleased]
+## [2.3.0] - 2026-12-16
 
 ### 新增
-- **`/api/health` 新增 GPU / CUDA 可用性探针。** 在 `ServiceStatusStore.ALL_SERVICES` 注册新的 `gpu` 服务项，报告 `torch.cuda.is_available()` 或 `paddle.device.cuda.device_count()` 是否能看到可用设备。健康时 detail 含设备名 + CUDA 版本；WSL2 环境下两个框架都报告无设备时，detail 直接指向 `docs/wsl-docker-gpu-pitfall.md`（典型的缺 `/usr/lib/wsl` bind-mount 症状）。两个检查都是**运行时**探针——刻意不用 `paddle.device.is_compiled_with_cuda()`，因为它在 GPU 运行时不可用时仍返回 True（误报）。把 WSL2 docker GPU 回归问题暴露到监控里，避免 Rerank/FAISS-GPU/PaddleOCR-GPU 静默回退到 CPU 还发现不了。新增 7 个单元测试在 `tests/backend/unit/monitoring/test_service_probes.py`。
-- **python-env 独立打包。** `make-release.sh` 现在产出 `bishon-pyenv-<ver>.tar.gz` 作为独立 tarball（~7 GB），不再将 python-env 打入主 release tarball。主 `bishon-release-<ver>.tar.gz` 变为纯源码包（~2 MB）。`install.sh` 首次安装需 `--pyenv <tar>`；`upgrade.sh` 接受 `--pyenv <tar>` 升级 Python 依赖（overlay + 备份方式）。`--skip-env` 重命名为 `--skip-pyenv`。与 models/node 已有的独立打包模式一致，大幅减小代码增量升级包体积。
-- **发布包操作规范**（`docs/release-ops.md`）。文档化发布包的制作、传输、保留和部署标准流程。核心规则：发布包按版本号子目录组织，不覆盖已有版本。
+- **自包含应用镜像**（`docker/Dockerfile.app`，13.4 GB）：代码、Python 环境、前端产物都在镜像里，只有数据（`BISHON_DB`、`models`、`logs`）走卷。取代旧的"镜像只作底座 + 挂载 `python-env`"布局——那种布局下 tag 完全说明不了镜像里跑的是哪份代码。
+- **裸金属 / Docker / K8s 共用一份运行时契约**：`BISHON_HOME` 路径契约、配置双源、`SIGTERM` 优雅退出。`/healthz` 不碰依赖；`/readyz` 只读缓存，依赖状态 `unknown` 时返回 503。
+- **`build-image.sh --deps-only`**：把 4 GB wheel 层钉成 `bishon-pydeps:<ver>`，`docker image prune` 不会再删它，重建不必重下。全量构建 25 分钟降到 5 分 43 秒。
+- **`build-image.sh --dev`**：开发镜像，代码靠挂载而不是 COPY。与生产镜像共用 `pydeps` 父层和同一个 entrypoint，契约校验照旧生效——"dev 里能起"即"生产能起"。
+- **显存治理**：paddle 池上限为显存 25%（`BISHON_PADDLE_GPU_MEM_FRACTION`）；有可用设备时默认开启 OCR / FAISS / rerank 的 GPU 加速，否则自动回落 CPU。
+- **`/api/health` 新增 GPU / CUDA 可用性探针**：只做运行时检查，把 WSL2 缺 `/usr/lib/wsl` 的症状暴露出来，而不是静默回退 CPU。
 
 ### 变更
-- **容器挂载点重命名：`/opt/bishon-data` → `/opt/bishon-home`。** "data" 不准确——该目录包含代码、env、模型和配置，不只是数据；"home" 更贴切。影响 `launcher.sh`（需重打镜像）、`entrypoint.sh`、`start.sh`、`Dockerfile.cuda`、向导默认值及所有文档。宿主机 `--host-dir` 由用户指定，不受影响。
+- **不做向下兼容。** 旧布局一律移除：数据落在代码目录下、配置只认落盘 `.env`、以 `launcher.sh` + `Dockerfile.cuda` 作为镜像入口。
+- **宿主机目录 `/opt/bishon-data` → `/opt/bishon-home`。**
+- **发布链三个产物**：镜像 tar + 模型 tar + 部署包。`bishon-pyenv-<ver>.tar.gz` 不再存在——Python 环境随镜像走。
+- **CUDA base** 对齐到 `nvidia/cuda:12.6.3-runtime-ubuntu22.04`，与 torch 2.12+cu126 / paddlepaddle-gpu cu126 匹配。
 
 ### 修复
-- **WSL2 GPU 直通——`nvidia-smi` 正常但容器内 `torch.cuda.is_available()` 返回 `False`。** 根因：`nvidia-container-runtime` 在 cherry-pick WSL 驱动文件时漏掉了 `libnvdxgdmal.so.1`（DXG DMA 助手）。少了它，WSL 的 `libcuda.so.1` 代理第一次 `cuInit()` 就返回 `Error 500: named symbol not found`——容器内 Rerank / FAISS-GPU / PaddleOCR-GPU 静默回退到 CPU，而 `nvidia-smi` 仍正常显示 GPU。修复：`scripts/docker/start.sh` 在 WSL 环境下（`grep -qi microsoft /proc/version`）自动 bind-mount `-v /usr/lib/wsl:/usr/lib/wsl:ro`。原生 Linux 部署不受影响。完整记录见 `docs/wsl-docker-gpu-pitfall.md`。
-- **容器 CUDA base 与 torch/paddle wheel 对齐。** `docker/Dockerfile.cuda` 基础镜像从 `nvidia/cuda:12.1.0-runtime-ubuntu22.04` 升级到 `nvidia/cuda:12.6.3-runtime-ubuntu22.04`，匹配 torch 2.12+cu126 / paddlepaddle-gpu cu126。驱动要求：原生 Linux ≥525（CUDA 12.x）；WSL2 需对应的 Windows NVIDIA 驱动 ≥555.x（CUDA 12.6 在 WSL 上的最低支持版本）。注：单做这一项**不能**修上面的 WSL2 GPU 问题——真正生效的是 `/usr/lib/wsl` 那个 bind-mount。
+- **WSL2 GPU 直通**：只读挂载 `/usr/lib/wsl`。缺了 DXG 助手时 `cuInit()` 报 `Error 500`，而 `nvidia-smi` 仍显示正常——Rerank / FAISS-GPU / PaddleOCR-GPU 会静默退回 CPU。
+- **paddle 会把同卡的 vLLM 挤爆**：默认 92% 的池上限一上来就吃掉整张卡；现在加上限、按需增长（实测 15% 会让 A4 OCR 卡死，25% 约 20 秒完成，故默认 25%）。
 
 ## [2.2.0] - 2026-08-02
 

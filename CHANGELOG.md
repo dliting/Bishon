@@ -7,19 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 English | [简体中文](CHANGELOG.zh-CN.md)
 
-## [Unreleased]
+## [2.3.0] - 2026-12-16
 
 ### Added
-- **GPU / CUDA availability probe in `/api/health`.** A new `gpu` service entry (registered in `ServiceStatusStore.ALL_SERVICES`) reports whether `torch.cuda.is_available()` or `paddle.device.cuda.device_count()` see a usable device. Detail string includes device name + CUDA version when healthy, and on WSL2 specifically points operators to `docs/wsl-docker-gpu-pitfall.md` when both frameworks report no device (the classic missing-`/usr/lib/wsl` bind-mount symptom). Both checks are runtime probes, not compile-time flags — `paddle.device.is_compiled_with_cuda()` is deliberately NOT used because it returns True even when the GPU is unreachable at runtime. Surfaces the WSL2 docker GPU regression in monitoring rather than letting Rerank/FAISS-GPU/PaddleOCR-GPU silently fall back to CPU. Backed by 7 unit tests in `tests/backend/unit/monitoring/test_service_probes.py`.
-- **python-env independent packaging.** `make-release.sh` now produces `bishon-pyenv-<ver>.tar.gz` as a separate tarball (~7 GB), instead of bundling python-env into the main release tarball. The main `bishon-release-<ver>.tar.gz` is now source-only (~2 MB). `install.sh` requires `--pyenv <tar>` for first-time install. `upgrade.sh` accepts `--pyenv <tar>` for Python dependency upgrades (overlay with backup). `--skip-env` renamed to `--skip-pyenv`. This follows the same pattern already used for models and node tarballs, and dramatically reduces the size of code-only upgrade packages.
-- **Release operations spec** (`docs/release-ops.md`). Documents the standard workflow for making, transferring, and retaining release packages on both dev and target machines. Key rule: release packages are organized by version number subdirectories and never overwritten.
+- **Self-contained application image** (`docker/Dockerfile.app`, 13.4 GB): code,
+  Python environment and frontend build all live inside the image; only data
+  (`BISHON_DB`, `models`, `logs`) is mounted. Replaces the old "image as base +
+  bind-mounted `python-env`" layout, where an image tag said nothing about the
+  code it actually ran.
+- **One runtime contract for bare-metal / Docker / K8s**: `BISHON_HOME` path
+  contract, config from env or file, `SIGTERM` draining. `/healthz` never touches
+  dependencies; `/readyz` reads caches only and answers 503 while dependency
+  readiness is `unknown`.
+- **`build-image.sh --deps-only`**: pins the 4 GB wheel layer as
+  `bishon-pydeps:<ver>`, so `docker image prune` can no longer force a re-download.
+  Full rebuild drops from 25 min to 5m43s.
+- **`build-image.sh --dev`**: development image that mounts the repo instead of
+  copying it. Shares the `pydeps` parent and the entrypoint with production, so the
+  contract checks still apply — "runs in dev" now implies "starts in prod".
+- **GPU memory governance**: paddle pool capped at 25% of VRAM
+  (`BISHON_PADDLE_GPU_MEM_FRACTION`); OCR / FAISS / rerank GPU acceleration on by
+  default when a device exists, automatic CPU fallback otherwise.
+- **GPU / CUDA availability probe in `/api/health`**: runtime checks only, so the
+  WSL2 missing-`/usr/lib/wsl` symptom surfaces instead of a silent CPU fallback.
 
 ### Changed
-- **Container mount point renamed: `/opt/bishon-data` → `/opt/bishon-home`.** The name "data" was inaccurate — the directory contains code, env, models, and config, not just data. "home" better reflects its role. Affects `launcher.sh` (requires image rebuild), `entrypoint.sh`, `start.sh`, `Dockerfile.cuda`, wizard defaults, and all documentation. Host-side `--host-dir` is user-specified and unaffected.
+- **No backward compatibility.** The old layouts are removed: data living under the
+  code directory, config read only from a persisted `.env`, `launcher.sh` +
+  `Dockerfile.cuda` as the image entry.
+- **`/opt/bishon-data` → `/opt/bishon-home`** for the host-side directory.
+- **Release chain is three artifacts**: image tar + models tar + deploy bundle.
+  The `bishon-pyenv-<ver>.tar.gz` tarball no longer exists — the Python environment
+  ships inside the image.
+- **CUDA base** aligned to `nvidia/cuda:12.6.3-runtime-ubuntu22.04` to match
+  torch 2.12+cu126 / paddlepaddle-gpu cu126.
 
 ### Fixed
-- **WSL2 GPU passthrough — `nvidia-smi` worked but `torch.cuda.is_available()` returned `False` inside the container.** Root cause: `nvidia-container-runtime` cherry-picks WSL driver files into the container and historically missed `libnvdxgdmal.so.1` (the DXG DMA helper). Without it, the WSL `libcuda.so.1` proxy returns `Error 500: named symbol not found` on the first `cuInit()` call — silently breaking Rerank/FAISS-GPU/PaddleOCR-GPU inside the container while `nvidia-smi` reports the GPU fine. Fix: `scripts/docker/start.sh` now bind-mounts `/usr/lib/wsl:/usr/lib/wsl:ro` when running under WSL (`grep -qi microsoft /proc/version`). Native Linux deployments are unaffected. Full write-up in `docs/wsl-docker-gpu-pitfall.md`.
-- **Container CUDA base aligned with torch/paddle wheels.** `docker/Dockerfile.cuda` base bumped from `nvidia/cuda:12.1.0-runtime-ubuntu22.04` to `nvidia/cuda:12.6.3-runtime-ubuntu22.04` to match torch 2.12+cu126 / paddlepaddle-gpu cu126. Driver requirements: native Linux ≥525 (CUDA 12.x); WSL2 needs the matching Windows NVIDIA driver ≥555.x for CUDA 12.6 (Windows release branch R555+). Note: this bump alone did not fix the WSL2 GPU issue above — the bind-mount was the actual fix.
+- **WSL2 GPU passthrough**: `/usr/lib/wsl` is bind-mounted read-only. Without the
+  DXG helper, `cuInit()` fails with `Error 500` while `nvidia-smi` still reports the
+  card — Rerank / FAISS-GPU / PaddleOCR-GPU then silently fall back to CPU.
+- **paddle could starve a co-located vLLM**: the default 92% pool reserved the whole
+  card up front; the pool is now capped and grows on demand (15% deadlocks A4 OCR,
+  25% completes in ~20 s — 25% is the default).
 
 ## [2.2.0] - 2026-08-02
 

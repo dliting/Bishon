@@ -129,7 +129,10 @@ cleanup() { docker rmi "$TMP_TAG" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 log "Building $IMAGE from $DOCKERFILE (context=$REPO_ROOT, git=$GIT_SHA) ..."
+# 必须显式 --target runtime：Dockerfile 末尾是 dev 阶段，不加 target 时 docker 会
+# 构建"最后一个 stage"，产出一个没装代码的 dev 镜像，还照样打上 bishon-app tag。
 docker build \
+    --target runtime \
     -t "$TMP_TAG" \
     -f "$DOCKERFILE" \
     "${BUILD_ARGS[@]}" \

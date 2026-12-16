@@ -238,6 +238,11 @@ EOF
     ! grep -qE '^COPY bishon_kernel .*' <(sed -n '/^FROM pydeps AS dev$/,$p' "$REPO_ROOT/docker/Dockerfile.app")
 }
 
+@test "build-image.sh full build pins --target runtime" {
+    # dev 阶段在 Dockerfile 末尾；漏了 --target 就会把 dev 镜像打成 bishon-app
+    grep -q -- '--target runtime' "$REPO_ROOT/scripts/docker/build-image.sh"
+}
+
 @test "build-image.sh --dev builds the dev target" {
     grep -q -- '--dev)'         "$REPO_ROOT/scripts/docker/build-image.sh"
     grep -q -- '--target dev'   "$REPO_ROOT/scripts/docker/build-image.sh"

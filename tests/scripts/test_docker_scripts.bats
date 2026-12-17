@@ -223,7 +223,7 @@ EOF
 }
 
 @test "build-image.sh pins dependency layer so prune cannot force a 4GB re-download" {
-    grep -q 'DEPS_IMAGE="bishon-pydeps:$VERSION"'   "$REPO_ROOT/scripts/docker/build-image.sh"
+    grep -q 'DEPS_IMAGE="bishon-pydeps${SUFFIX}:$VERSION"'   "$REPO_ROOT/scripts/docker/build-image.sh"
     grep -q -- '--deps-only'                        "$REPO_ROOT/scripts/docker/build-image.sh"
     grep -q -- '--target pydeps'                    "$REPO_ROOT/scripts/docker/build-image.sh"
 }
@@ -253,7 +253,7 @@ EOF
 @test "build-image.sh --dev builds the dev target" {
     grep -q -- '--dev)'         "$REPO_ROOT/scripts/docker/build-image.sh"
     grep -q -- '--target dev'   "$REPO_ROOT/scripts/docker/build-image.sh"
-    grep -q 'DEV_IMAGE="bishon-dev:$VERSION"' "$REPO_ROOT/scripts/docker/build-image.sh"
+    grep -q 'DEV_IMAGE="bishon-dev${SUFFIX}:$VERSION"' "$REPO_ROOT/scripts/docker/build-image.sh"
 }
 
 @test "make-release.sh ships image + models + deploy bundle only" {

@@ -106,17 +106,23 @@ RUN for ch in \
 
 # 依赖 = 核心层 + 单一变体。四个文件都要进上下文：脚本按 --gpu/--cpu 选路径，
 # GPU 路径会装「运行时库 → 框架 wheel」两轮，并断言另一种引擎没有混进来。
+#
+# BISHON_VARIANT：gpu（默认）| cpu。CPU 版给没有显卡的节点用（kind 集群、
+# 边缘盒子、CI）：GPU 版镜像里 paddle 链接 libcuda.so.1，在无驱动的容器里连
+# import 都会失败，不是"自动回落 CPU"能救的。
+ARG BISHON_VARIANT=gpu
+
 COPY requirements.txt requirements-cpu.txt requirements-gpu.txt requirements-gpu-runtime.txt /
 COPY scripts/common/install-requirements.sh /scripts/common/install-requirements.sh
 
 RUN chmod +x /scripts/common/install-requirements.sh \
-    && BISHON_PY="$BISHON_PY" bash /scripts/common/install-requirements.sh --gpu --install-only
+    && BISHON_PY="$BISHON_PY" bash /scripts/common/install-requirements.sh --${BISHON_VARIANT} --install-only
 
 # 校验单独成层，且只依赖 verify_env.py：改校验逻辑只重跑这几秒，不重下载 4GB wheel。
 # 构建期没有 libcuda.so.1（运行时由 nvidia-container-runtime 注入），verify_env.py
 # 会识别这种情况，对 paddle/paddleocr 只校验 wheel 与核心 .so，不做 import。
 COPY scripts/common/verify_env.py /scripts/common/verify_env.py
-RUN BISHON_PY="$BISHON_PY" bash /scripts/common/install-requirements.sh --gpu --verify-only
+RUN BISHON_PY="$BISHON_PY" bash /scripts/common/install-requirements.sh --${BISHON_VARIANT} --verify-only
 
 RUN SP="$CONDA_DIR/envs/bishon/lib/python3.11/site-packages" \
     && find "$SP" -name __pycache__ -type d -prune -exec rm -rf {} + \

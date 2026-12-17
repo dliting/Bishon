@@ -211,8 +211,15 @@ EOF
 
 @test "build-image.sh builds from repo root with Dockerfile.app" {
     grep -q 'DOCKERFILE="$REPO_ROOT/docker/Dockerfile.app"' "$REPO_ROOT/scripts/docker/build-image.sh"
-    grep -q 'IMAGE="bishon-app:$VERSION"'                   "$REPO_ROOT/scripts/docker/build-image.sh"
+    grep -q 'IMAGE="bishon-app${SUFFIX}:$VERSION"'          "$REPO_ROOT/scripts/docker/build-image.sh"
     grep -qE '^    "\$REPO_ROOT"$'                          "$REPO_ROOT/scripts/docker/build-image.sh"
+}
+
+@test "build-image.sh can build a CPU variant for GPU-less nodes" {
+    grep -q -- '--cpu)'                          "$REPO_ROOT/scripts/docker/build-image.sh"
+    grep -q 'BISHON_VARIANT'                     "$REPO_ROOT/scripts/docker/build-image.sh"
+    grep -q 'ARG BISHON_VARIANT=gpu'             "$REPO_ROOT/docker/Dockerfile.app"
+    grep -q -- '--${BISHON_VARIANT} --install-only' "$REPO_ROOT/docker/Dockerfile.app"
 }
 
 @test "build-image.sh pins dependency layer so prune cannot force a 4GB re-download" {

@@ -29,12 +29,14 @@ VERSION=""
 CUDA_BASE=""
 DEPS_ONLY=0
 DEV=0
+VARIANT="gpu"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --version)    VERSION="$2";   shift 2 ;;
         --cuda-base)  CUDA_BASE="$2"; shift 2 ;;
         --deps-only)  DEPS_ONLY=1;    shift 1 ;;
         --dev)        DEV=1;          shift 1 ;;
+        --cpu)        VARIANT="cpu";  shift 1 ;;
         -h|--help)
             cat <<EOF
 Usage: $0 [--version <ver>] [--cuda-base <image>] [--deps-only]
@@ -48,6 +50,9 @@ Usage: $0 [--version <ver>] [--cuda-base <image>] [--deps-only]
                         复用该层，不再重新下载。
   --dev                 构建开发镜像 bishon-dev:<ver>（target=dev）：含依赖、
                         不含代码，代码靠卷挂进 /opt/bishon/app。改代码即时生效。
+  --cpu                 构建 CPU 变体（bishon-app-cpu:<ver>）。无显卡节点用这个：
+                        kind 集群、边缘盒子、CI。GPU 版镜像的 paddle 在无驱动的
+                        容器里连 import 都会失败，不会自动回落。
 
 典型用法：
   bash $0 --deps-only            # 一次性：把 4 GB 依赖层固化下来
@@ -77,12 +82,16 @@ die() { bishon_die "$@"; }
 
 [ -f "$DOCKERFILE" ] || die "$DOCKERFILE not found."
 
-IMAGE="bishon-app:$VERSION"
-DEPS_IMAGE="bishon-pydeps:$VERSION"
+# CPU 变体单独一套 tag，和 GPU 版并存：同一版本号交付到有卡/无卡两类节点。
+SUFFIX=""
+[ "$VARIANT" = "cpu" ] && SUFFIX="-cpu"
+IMAGE="bishon-app${SUFFIX}:$VERSION"
+DEPS_IMAGE="bishon-pydeps${SUFFIX}:$VERSION"
 
 GIT_SHA="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 
-BUILD_ARGS=(--build-arg "GIT_SHA=$GIT_SHA" --build-arg "BISHON_VERSION=$VERSION")
+BUILD_ARGS=(--build-arg "GIT_SHA=$GIT_SHA" --build-arg "BISHON_VERSION=$VERSION" \
+            --build-arg "BISHON_VARIANT=$VARIANT")
 [ -n "$CUDA_BASE" ] && BUILD_ARGS+=(--build-arg "CUDA_BASE=$CUDA_BASE")
 
 # 依赖层单独成型：给它一个 tag，免得被 docker image prune 当 dangling 清掉。
@@ -102,7 +111,7 @@ if [ "$DEPS_ONLY" = "1" ]; then
     exit 0
 fi
 
-DEV_IMAGE="bishon-dev:$VERSION"
+DEV_IMAGE="bishon-dev${SUFFIX}:$VERSION"
 if [ "$DEV" = "1" ]; then
     log "Building $DEV_IMAGE (target=dev，代码不 COPY，运行时挂载) ..."
     docker build \
